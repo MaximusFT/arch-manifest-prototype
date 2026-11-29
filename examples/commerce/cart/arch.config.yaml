@@ -1,0 +1,42 @@
+version: '0.1'
+namespace: cart
+application: component:cart/cart-service
+defaults:
+  system: system:commerce/platform
+  owner: group:default/cart-team
+  lifecycle: experimental
+output: arch.catalog.yaml
+include:
+  - src/**/*
+entities:
+  - apiVersion: backstage.io/v1alpha1
+    kind: API
+    metadata:
+      name: cart-api
+      description: Synthetic persistent cart REST contract
+    spec:
+      type: openapi
+      lifecycle: experimental
+      owner: group:default/cart-team
+      system: system:commerce/platform
+      definition: |
+        openapi: 3.0.3
+        info:
+          title: Cart API
+          version: 1.0.0
+        paths:
+          /cart:
+            get:
+              responses:
+                '200':
+                  description: Current basket
+  - apiVersion: backstage.io/v1alpha1
+    kind: Resource
+    metadata:
+      name: commerce-db
+      namespace: commerce
+      description: Synthetic shared commerce database
+    spec:
+      type: database
+      owner: group:default/platform-team
+      system: system:commerce/platform

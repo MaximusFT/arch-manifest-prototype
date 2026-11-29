@@ -1,0 +1,32 @@
+version: '0.1'
+namespace: pricing
+application: component:pricing/pricing-service
+defaults:
+  system: system:commerce/platform
+  owner: group:default/catalog-team
+  lifecycle: experimental
+output: arch.catalog.yaml
+include:
+  - src/**/*
+entities:
+  - apiVersion: backstage.io/v1alpha1
+    kind: API
+    metadata:
+      name: pricing-api
+      description: Synthetic pricing REST contract
+    spec:
+      type: openapi
+      lifecycle: experimental
+      owner: group:default/catalog-team
+      system: system:commerce/platform
+      definition: |
+        openapi: 3.0.3
+        info:
+          title: Pricing API
+          version: 1.0.0
+        paths:
+          /prices:
+            get:
+              responses:
+                '200':
+                  description: Current prices

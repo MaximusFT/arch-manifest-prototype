@@ -1,0 +1,402 @@
+# Architecture Catalog Toolkit
+
+Describe important modules and their relationships next to your code. Generate a versioned, Backstage-compatible YAML catalog, review architecture changes, and combine several repositories into one declared model.
+
+The toolkit is for business boundaries: applications, services, microfrontends, pages, modules, APIs and shared resources. It is not a dependency graph of every function or UI component, and it does not infer how your application behaves at runtime.
+
+It provides:
+
+- `@arch` annotations for JavaScript and TypeScript, with a configuration-only option for other languages.
+- A deterministic `arch.catalog.yaml` that can be committed and checked in CI.
+- Typed relationships such as calls, reads, writes, shared state and runtime composition.
+- Multi-repository merging, architecture diffs and Mermaid export.
+- A standalone CLI, typed library API, examples and a reusable agent skill.
+
+The current package is distributed as a local tarball; it is not published to npm. Its technical package name is `arch-manifest-prototype`, and its executable is `arch`.
+
+## Quick Start
+
+Requires Node.js 24+. Run from this directory:
+
+```sh
+npm ci
+npm run verify
+npm run demo
+```
+
+The demo creates a fresh `.demo/commerce-*` directory containing three extracted catalogs, `combined.yaml` and `architecture.mmd`. It does not alter the bundled source examples or run their code. This is a synthetic architecture example, not a working commerce application.
+
+### Use in Your Repository
+
+Build and create a local installable archive:
+
+```sh
+npm pack
+```
+
+In the target repository, install that archive, then provide your actual system/owner names:
+
+```sh
+npm install --save-dev /path/to/arch-manifest-prototype-0.1.0.tgz
+npx --no-install arch init --namespace storefront --application app-shell --system system:commerce/platform --owner group:default/platform-team
+```
+
+`init` creates config only. Add declarations at business-module entry points, for example:
+
+```ts
+/**
+ * @arch component app-shell website -- Storefront application shell
+ * @arch calls api:cart/cart-api -- Load and save the basket
+ */
+```
+
+```sh
+npx --no-install arch extract
+npx --no-install arch check
+npx --no-install arch graph arch.catalog.yaml > architecture.mmd
+```
+
+Cross-repository APIs and resources use full refs. Their providers declare the native API/Resource entities in their own config. Missing providers stay unresolved; they are never guessed. For languages without a source-comment adapter, use native entities in config as shown in `examples/sidecar/arch.config.yaml`.
+
+### CI and Agent Use
+
+In a consuming repository where the tarball/package is already a dependency:
+
+```sh
+npm ci
+npx --no-install arch check --root .
+```
+
+Exit 0 means current, 1 means missing/stale, 2 means invalid/refused. This command does not publish comments or modify output. In this toolkit repository, `npm run verify` checks types, all tests and the distribution build; `npm run test:package` separately installs the tarball into a temporary production consumer and checks every command, examples and the typed API.
+
+The reusable skill is bundled at `.agents/skills/architecture-catalog/SKILL.md`. Explicitly copy it into the consuming repository's corresponding skill directory when desired; package installation alone does not enable discovery there. Do not automatically modify user-level agent settings.
+
+## Why Use It?
+
+A codebase can show that a module makes an HTTP request without showing which service a runtime URL points to. A basket page can depend on a draft-cart service without owning that service's persistence logic. Several repositories may together form one product.
+
+The toolkit lets developers declare that missing architectural context next to the relevant business module. The generated catalog can be reviewed alongside a pull request and read by another tool without executing the application's code or build.
+
+Pure static analysis cannot recover the full picture:
+
+- API clients often receive the target URL at runtime (config, env, DI), so the code does not say which service is called.
+- Business relationships are invisible in code. Example: the `Basket` UI has no draft-cart logic, but a separate `cart-draft-service` persists the cart across devices. The relationship exists only through an endpoint.
+- Agent-inferred graphs are guesses. Owner corrections made in a UI are lost or drift when the code changes.
+
+## How It Works
+
+Developers declare architecture facts in source comments or configuration. The extractor validates those declarations and writes a Backstage-compatible YAML stream. Consumers can read or merge the catalogs without importing application code.
+
+```mermaid
+flowchart LR
+  A[Comment markup in code] --> B[Extractor CLI]
+  C[Repo config: system, owner, defaults, app-level deps] --> B
+  B --> M[Generated catalog YAML committed]
+  M --> CI[CI freshness check and architecture diff]
+  M --> V[Catalog consumer or viewer]
+  M2[YAML repo B] --> V
+  M3[YAML repo C] --> V
+```
+
+## Annotation Reference
+
+Design rules:
+
+1. One tag per line, `@arch <verb> <arguments> [-- description]`. The delimiter is two ASCII hyphens surrounded by spaces. Descriptions are data, never executable instructions.
+2. Declare an element once, at the module entry point (`index.ts`, controller, package file), never in every file.
+3. Defaults come from a repo-level config (`system`, `owner`, `lifecycle`, namespace), so a typical block is 2–5 lines.
+4. Input refs may be short. `partOf`/`hosts`/`dependsOn` default to Component; `owner` to Group; `system` to System; `provides`/`calls`/events to API; `reads`/`writes`/`sharesState` to Resource. Omitted namespace means the configured namespace. Generated refs are always full, lower-case `kind:namespace/name`. `uses` requires an explicit Component or Resource kind.
+5. Extraction is language-aware. The TypeScript parser recognizes actual TS/JS comments, not strings containing `@arch`. Other languages use the configuration-only mode; their source comments are not parsed.
+6. Verbs map to native Backstage fields or to the typed-relation extension described below.
+7. `component <name> <type> -- <description>` is mandatory. Metadata tags (`owner`, `system`, `partOf`) may appear once per declaration; unknown verbs and repeated declarations are errors. Primitive UI elements are out of scope by convention.
+8. `partOf` gives one logical parent, not a runtime call. HLD/LLD views select and summarize this hierarchy; they do not turn descendant or import dependencies into direct calls.
+9. A block comment is one declaration block. Adjacent line comments separated only by whitespace form one block; executable code separates blocks. Tags must start a comment line (after an optional JSDoc `*`), not appear inside prose. Metadata and `provides` tags do not take relation descriptions; API descriptions belong to their config entity.
+
+Verbs:
+
+| Verb | Meaning | Backstage output |
+|---|---|---|
+| `@arch component <name> <type> -- <description>` | Declares a business element (`website`, `microfrontend`, `service`, `page`, `module`, `api-client`) | `kind: Component`, `spec.type`, `metadata.description` |
+| `@arch partOf <component>` | Drill-down parent (LLD) | `spec.subcomponentOf` |
+| `@arch owner <group>` | Overrides repo default | `spec.owner` |
+| `@arch system <system-ref>` | Overrides repo default for a module in a different product | `spec.system` |
+| `@arch provides api:<name>` | Exposes an API already defined in local config | `spec.providesApis`; never invents `API.spec.definition` |
+| `@arch calls api:<name>` | Explicit synchronous call through a contract | `spec.consumesApis` + `calls` interaction |
+| `@arch publishes` / `subscribes api:<name>` | Event contracts | `providesApis`/`consumesApis` + typed relation |
+| `@arch dependsOn <ref>` | Plain build/code dependency | `spec.dependsOn` |
+| `@arch reads` / `writes` / `sharesState <resource>` | Data access semantics | `spec.dependsOn` + typed relation |
+| `@arch hosts <component>` | Runtime composition (shell hosts MFE) | `hosts` interaction only; containment is declared separately |
+| `@arch uses resource:<name>` or `component:<name>` | Third-party/cross-cutting service (Sentry, Stripe) | `spec.dependsOn` + `uses` interaction; external entity is explicitly declared |
+
+Example business module:
+
+```ts
+/**
+ * @arch component checkout-domain module -- Totals, payment and order placement
+ * @arch partOf checkout-mfe
+ * @arch dependsOn pricing-module
+ * @arch dependsOn payment-module
+ * @arch dependsOn order-module
+ * @arch dependsOn checkout-api-client
+ */
+```
+
+```ts
+/**
+ * @arch component basket-adapter module -- Basket snapshot adapter
+ * @arch partOf checkout-mfe
+ * @arch sharesState resource:product-store -- Shares the basket snapshot owned by Catalog
+ */
+```
+
+```ts
+/**
+ * @arch component checkout-api-client api-client -- Checkout contract client
+ * @arch partOf checkout-mfe
+ * @arch calls api:cart/checkout-api -- Create order, confirm payment
+ */
+```
+
+Provider-side TypeScript annotation:
+
+```ts
+// @arch component checkout-service service -- Checkout backend
+// @arch provides api:checkout-api
+// @arch writes resource:commerce-db
+```
+
+The consumer never points at the service directly; both sides point at the API entity. Merge joins them through it.
+
+The provider config must include a native API entity with `type`, `lifecycle`, `owner`, and an actual, nonempty `definition`. v0.1 config uses inline definitions; local spec-file loading can be added later. Consumer repositories only reference APIs; unavailable providers remain unresolved. Backstage's entity validator checks the definition field, not whether its OpenAPI/GraphQL contents are semantically correct.
+
+## Repository Configuration
+
+Application-level defaults and dependencies:
+
+```yaml
+# arch.config.yaml
+version: '0.1'
+namespace: storefront
+application: component:storefront/app-shell
+defaults:
+  system: system:commerce/platform
+  owner: group:default/checkout-team
+  lifecycle: production
+output: arch.catalog.yaml
+include:
+  - src/**/*
+exclude:
+  - '**/*.test.*'
+uses:
+  - resource:external/sentry
+# Native API/Resource/System entities may be declared in `entities`.
+# Sentry is a Resource with type external-service, not kind External.
+```
+
+## Generated Catalog
+
+Example output:
+
+```yaml
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: basket-adapter
+  namespace: storefront
+  description: Basket adapter
+  annotations:
+    backstage.io/source-location: url:https://github.com/org/storefront/tree/main/src/checkout/basket/index.ts
+spec:
+  type: module
+  lifecycle: production
+  owner: group:default/checkout-team
+  system: system:commerce/platform
+  subcomponentOf: component:storefront/checkout-mfe
+  dependsOn:
+    - resource:catalog/product-store
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source:
+      path: src/checkout/basket/index.ts
+      line: 1
+    interactions:
+      - type: shares-state
+        target: resource:catalog/product-store
+        description: Shares the basket snapshot owned by Catalog
+        provenance: declared
+```
+
+## Multiple Repositories
+
+Entity refs (`kind:namespace/name`) are the join keys. Namespaces are stable logical scopes, not necessarily repository names. Shared contracts may live in a common namespace; each entity must have exactly one declaring source across the imported catalogs. Duplicate ids fail instead of silently overwriting.
+
+The merge retains containment, explicit interactions, source locations and neutral native consumption/provision edges. Contract bindings list all providers and consumers; multiple implementations are not reduced to an arbitrarily chosen provider. Missing API and known API with a missing provider are distinct states. A reference that no imported catalog defines is unresolved, not automatically an external service. Ownership references are metadata, not missing architecture nodes.
+
+## Backstage Compatibility
+
+Backstage `catalog-info.yaml` already models most of what is needed:
+
+| Need | Backstage kind / field |
+|---|---|
+| Business module, service, website, microfrontend | `Component` (`spec.type`, `spec.system`, `spec.subcomponentOf`) |
+| Endpoint/API contract (REST, GraphQL, events) | `API` + `providesApis` / `consumesApis` |
+| Database, queue, bucket | `Resource` + `dependsOn` |
+| Third-party service (Sentry, payment provider) | `Component`/`Resource` marked external, referenced via `dependsOn` |
+| Application / product grouping | `System`; native `Domain` import can be added later |
+| Ownership | `spec.owner` (`Group`/`User`) |
+
+What the toolkit adds:
+
+- Declarations live in code comments next to the module, not only in a hand-maintained YAML.
+- The YAML is generated and verified (lockfile behaviour), not hand-edited.
+- Source location and declared provenance per entity and relation; separate future inferred/curated overlays.
+- Multi-repository merge with explicit unresolved references.
+- Architecture diffs and declaration validation.
+
+The generated catalog is a separate file and never replaces a hand-written `catalog-info.yaml`. Backstage users can register it as another catalog location while avoiding duplicate entity declarations.
+
+### Compatibility Boundaries
+
+The test suite checks the pinned Backstage runtime kind validators and standard envelope/field-format policies. They retain the extension on Component, API, Resource and System; invalid envelopes and missing required fields are rejected. Our profile and semantic checks validate the extension separately. This does not certify every Backstage backend, custom processor or UI integration.
+
+| Architecture concept | Native Backstage | Additional semantics |
+|---|---|---|
+| HLD nodes: app shell, MFE, service, API gateway, datastore, state store | `Component` (`spec.type` is free text), `API`, `Resource` | none |
+| Drill-down service → page → domain → modules | `Component.spec.subcomponentOf` chain + `System` | a business domain module is a Component with type module, not automatically Backstage kind Domain; view selection belongs to the viewer |
+| Teams | `owner`, `Group` | none |
+| REST/GraphQL/gRPC calls | API consumption/provision + `API.spec.type` | explicit calls and descriptions; protocol labels derive from the contract, not runtime observation |
+| Events | AsyncAPI `API` | publish vs subscribe direction needs typed relation |
+| `depends-on` | `dependsOn` | none |
+| `reads`, `writes`, `shares-state` | untyped `dependsOn` | typed relation in extension |
+| `hosts` | no equivalent execution relation; containment is separate | typed relation only, no automatic dependency/parent |
+| Relation description, provenance | — | extension |
+| Source location | `backstage.io/source-location` annotation | none |
+| Architecture rules (forbidden dependencies, no cycles) | — | separate rules file, not in entities |
+| Canvas layout | — | viewer concern, never in the manifest |
+
+Native names are at most 63 characters with alphanumeric segments separated by `-`, `_` or `.`; namespaces are lower-case DNS-like names at most 63 characters. Generated ids/refs are deliberately lower-case and explicit. Components require `type`, `lifecycle`, `owner`; APIs additionally require `definition`; Resource requires `type` and `owner`; System requires `owner`. The generated profile also requires descriptions and source locations.
+
+Conclusion: Backstage entities are the base format. Native fields retain their native meaning; `spec.architecture` carries finer semantics. Compatibility of the standard graph projection is not a claim that stock Backstage renders the HLD/LLD experience or custom edge labels.
+
+### Application-Level Dependencies
+
+Cross-cutting dependencies are declared in repo config `uses` and attached to `application`, a real root Component. They are not copied to every module or placed in non-standard `System.dependsOn`. A viewer may display them as application context; it must not claim each module directly calls the external service. Native external entities live in `entities` with `spec.architecture.external: true` in generated output.
+
+### Validation Contract
+
+- `catalog.schema.json` validates an array of YAML documents after parsing. It is an overlay profile, not a replacement for the upstream schemas: `validateCatalog` also runs the pinned Backstage validators and policies.
+- `config.schema.json` validates defaults, scan paths, application-level uses and native inline entities; `validateConfig` also validates those entities with Backstage.
+- Committed extension data uses version `0.1`, declared provenance and relative POSIX source paths with one-based lines. Interaction source is optional and inherits its declaring entity's location.
+- calls/subscribes project to `consumesApis`; publishes to `providesApis`; data access/uses/dependencies to `dependsOn`. hosts remains extension-only. Missing or mismatched native projections fail validation.
+- Provided APIs must be defined in the same generated catalog. Consumed APIs may remain unresolved across repositories. Event interactions require AsyncAPI when the API entity is available; synchronous `calls` cannot target AsyncAPI. Unknown custom API types have no inferred protocol label. Definition-content validation is a separate future check.
+- Duplicate entities, duplicate typed interactions and containment cycles fail. Dependency cycles are not universally prohibited; those belong to separately configured architecture rules.
+- Output excludes wall-clock times and the commit SHA that contains the output: embedding that SHA creates a self-referential lockfile. Importers record the fetched revision separately. The writer sorts output deterministically and the merger is input-order independent.
+- Paths are constrained lexically by the schemas; the extractor additionally checks repository-root containment and rejects selected symlink paths before reading. This is not a complete sandbox for a concurrently hostile filesystem.
+
+## Agent Skill
+
+When a repository contains the markup or manifest, the skill instructs the agent to:
+
+1. Read the manifest first to understand modules, contracts and external dependencies before exploring code.
+2. On code changes, update annotations of affected business modules and regenerate the manifest.
+3. On PR review, flag: new calls/dependencies without declarations, declarations whose code was removed, business modules without a description/owner, and constraint violations.
+4. Never invent relations: unknown targets are reported as questions, not written as facts.
+
+## Development
+
+Requires Node.js 24+. Run from the package root:
+
+```sh
+npm ci
+npm test
+```
+
+Typecheck and build use this package's own dependencies:
+
+```sh
+npm run typecheck
+npm run build
+npm run test:package
+```
+
+The parser, Node types and YAML dependency are local. Source tests use Node's TypeScript support; installed consumers use the built JavaScript distribution. Test coverage includes YAML text, complete CLI workflows, config-only extraction, examples and an isolated production tarball. No real-product import, static inference or running Backstage backend is claimed.
+
+### CLI
+
+`--root` selects the target repository; `extract`/`check` use its `arch.config.yaml` unless a relative `--config` path is provided. Use npm's silent mode when stdout is consumed as YAML/JSON.
+
+```sh
+npm run --silent arch -- --help
+npm run --silent arch -- init --root /path/to/repository --namespace storefront --application app-shell --system system:commerce/platform --owner group:default/platform-team
+npm run --silent arch -- extract --root /path/to/repository
+npm run --silent arch -- check --root /path/to/repository
+npm run --silent arch -- diff before.yaml after.yaml --root /path/to/catalogs
+npm run --silent arch -- merge first.yaml second.yaml --root /path/to/catalogs
+npm run --silent arch -- merge first.yaml second.yaml --root /path/to/catalogs --output combined.yaml
+npm run --silent arch -- graph combined.yaml --root /path/to/catalogs
+```
+
+- `extract` reads source annotations and writes the config's output (default example: `arch.catalog.yaml`). It does not execute the repository's build, scripts or imports.
+- `init` creates a validated config from explicit names/owner values. It does not guess modules, modify code or overwrite any existing config. The default lifecycle is experimental; change it to the repository's actual lifecycle when appropriate.
+- `graph` writes a Mermaid flowchart of the declared model. Typed edges and unresolved targets remain explicit. It is an export format, not an interactive HLD/LLD viewer or evidence of runtime behavior.
+- `check` regenerates in memory and compares exact canonical YAML bytes. It returns 1 for missing/stale output and does not repair or mutate it. This is declaration freshness, not proof that declarations match runtime behavior.
+- `diff` reads two generated-profile catalogs and writes a structured JSON change report, including source-only entity changes.
+- `merge` writes a Backstage YAML stream to stdout, or atomically writes `--output`. Unresolved architecture references are listed on stderr and remain allowed for partial access. Duplicate entity ownership is an error; the command does not silently merge conflicting declarations.
+- No force-overwrite option exists. Hand-written output must be preserved; use a separate configured generated filename instead. Writer output mode is 0600; this is a local prototype, not a shared cloud publication workflow.
+
+YAML config must contain exactly one document. Catalogs are streams of native Backstage entity documents, not a custom top-level wrapper. Aliases and custom tags are deliberately unsupported in v0.1. YAML reads/output are limited to 16 MiB. Source-scan limits and symlink policy remain as documented above; no complete concurrent-hostile-filesystem sandbox is claimed.
+
+### Library API
+
+The extraction API accepts parsed configuration objects (matching `config.schema.json`), not YAML strings. It does not write a manifest:
+
+```js
+import { extractCatalog } from './src/extract.ts';
+
+const config = {
+  version: '0.1',
+  namespace: 'storefront',
+  application: 'component:storefront/basket',
+  defaults: {
+    system: 'system:commerce/platform',
+    owner: 'group:default/cart-team',
+    lifecycle: 'production',
+  },
+  output: 'arch.catalog.yaml',
+  include: ['src/**/*'],
+};
+const entities = await extractCatalog([
+  {
+    path: 'src/basket.ts',
+    text: '// @arch component basket module -- Persistent basket',
+  },
+], config);
+```
+
+`extractRepository(root, config, configPath?)` reads selected real files and records the actual config path. `diffCatalogs(before, after)` compares entity arrays; an empty array represents an absent baseline. `encodeCatalogYaml(entities)` serializes the generated Backstage stream; `parseConfigYaml` and `parseCatalogYaml` load YAML safely into validated objects. `writeGeneratedCatalog` performs guarded atomic writes, while the CLI controls the command workflow.
+
+## Limitations and Safety
+
+- Declarations describe intended relationships, not observed runtime behavior. `check` detects stale generated output; it cannot prove that annotations still match the application's behavior.
+- Source-comment extraction supports TS, TSX, JS, JSX, MTS, CTS, MJS and CJS. Other languages use native entities in configuration. Unmarked code is not analyzed for architectural dependencies.
+- Logical containment, runtime composition, API consumption and data access are distinct. A consumer may build its own overview or drill-down UI from these entities; no interactive viewer is included.
+- Catalogs can reveal internal topology. Keep private catalogs private, avoid credentials and sensitive descriptions, and treat imported text as untrusted data in agent workflows.
+- Missing repositories remain explicit unresolved references. Multiple providers are retained; conflicting entity ownership is rejected rather than silently overwritten.
+- No repository synchronization, automatic PR comments, runtime tracing, static architecture inference, API-version compatibility checks or configurable business-architecture policy engine is included.
+- YAML input/output is limited to 16 MiB. Source scans are limited to 10000 files and 2 MiB per file. Selected symlinks and paths outside the root are rejected, but this is not a complete sandbox for a concurrently hostile filesystem.
+
+## Project Layout
+
+| Path | Purpose |
+|---|---|
+| `src/` | Extractor, validation, merge/diff, YAML handling and CLI |
+| `catalog.schema.json` | Generated Backstage catalog profile |
+| `config.schema.json` | Repository configuration schema |
+| `examples/commerce/` | Three-repository declaration example |
+| `examples/sidecar/` | Configuration-only example |
+| `.agents/skills/architecture-catalog/` | Reusable agent workflow |
+| `tests/` | Unit and repository/CLI integration tests |
+| `scripts/verify-package.mjs` | Isolated production-tarball verification |
+
+Source, tests, documentation, schemas and the dependency lockfile belong in version control. Dependency directories, builds, demo outputs, tarballs, caches and local environment files do not. Generated catalogs belong in consuming repositories when used as reviewed lockfile-like artifacts.

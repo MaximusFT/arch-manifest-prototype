@@ -1,0 +1,41 @@
+version: '0.1'
+namespace: storefront
+application: component:storefront/app-shell
+defaults:
+  system: system:commerce/platform
+  owner: group:default/checkout-team
+  lifecycle: experimental
+output: arch.catalog.yaml
+include:
+  - src/**/*
+uses:
+  - resource:external/sentry
+entities:
+  - apiVersion: backstage.io/v1alpha1
+    kind: System
+    metadata:
+      name: platform
+      namespace: commerce
+      description: Synthetic commerce product
+    spec:
+      owner: group:default/platform-team
+  - apiVersion: backstage.io/v1alpha1
+    kind: Resource
+    metadata:
+      name: product-store
+      description: Shared client-side product state
+    spec:
+      type: state
+      owner: group:default/catalog-team
+      system: system:commerce/platform
+  - apiVersion: backstage.io/v1alpha1
+    kind: Resource
+    metadata:
+      name: sentry
+      namespace: external
+      description: Synthetic external error reporting dependency
+    spec:
+      type: external-service
+      owner: group:default/platform-team
+      architecture:
+        external: true

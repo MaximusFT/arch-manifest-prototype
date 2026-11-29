@@ -1,0 +1,181 @@
+{
+  "description": "Synthetic three-repository commerce system; source paths illustrate declarations, not analyzed code.",
+  "repositories": [
+    {
+      "name": "storefront",
+      "entities": [
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "System",
+          "metadata": { "name": "platform", "namespace": "commerce", "description": "Commerce product spanning three repositories" },
+          "spec": {
+            "owner": "group:default/platform-team",
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "arch.config.yaml", "line": 1 } }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "app-shell", "namespace": "storefront", "description": "Commerce application shell" },
+          "spec": {
+            "type": "website", "lifecycle": "production", "owner": "group:default/platform-team", "system": "system:commerce/platform",
+            "dependsOn": ["resource:external/sentry"],
+            "architecture": {
+              "version": "0.1", "provenance": "declared", "source": { "path": "src/app/index.ts", "line": 1 },
+              "interactions": [
+                { "type": "hosts", "target": "component:storefront/checkout-mfe", "provenance": "declared" },
+                { "type": "uses", "target": "resource:external/sentry", "provenance": "declared", "description": "Application-level error reporting" }
+              ]
+            }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "comparison-page", "namespace": "storefront", "description": "Product comparison page" },
+          "spec": {
+            "type": "page", "lifecycle": "production", "owner": "group:default/catalog-team", "system": "system:commerce/platform",
+            "subcomponentOf": "component:storefront/app-shell", "dependsOn": ["component:storefront/comparison-domain"],
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "src/comparison/page.ts", "line": 1 } }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "comparison-domain", "namespace": "storefront", "description": "Product comparison business rules" },
+          "spec": {
+            "type": "module", "lifecycle": "production", "owner": "group:default/catalog-team", "system": "system:commerce/platform",
+            "subcomponentOf": "component:storefront/comparison-page", "consumesApis": ["api:pricing/pricing-api"],
+            "architecture": {
+              "version": "0.1", "provenance": "declared", "source": { "path": "src/comparison/domain.ts", "line": 1 },
+              "interactions": [{ "type": "calls", "target": "api:pricing/pricing-api", "provenance": "declared", "description": "Compare current prices" }]
+            }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "checkout-mfe", "namespace": "storefront", "description": "Checkout microfrontend" },
+          "spec": {
+            "type": "microfrontend", "lifecycle": "production", "owner": "group:default/checkout-team", "system": "system:commerce/platform",
+            "subcomponentOf": "component:storefront/app-shell",
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "src/checkout/index.ts", "line": 1 } }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "checkout-page", "namespace": "storefront", "description": "Checkout page" },
+          "spec": {
+            "type": "page", "lifecycle": "production", "owner": "group:default/checkout-team", "system": "system:commerce/platform",
+            "subcomponentOf": "component:storefront/checkout-mfe", "dependsOn": ["component:storefront/checkout-domain"],
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "src/checkout/page.ts", "line": 1 } }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "checkout-domain", "namespace": "storefront", "description": "Checkout business coordination" },
+          "spec": {
+            "type": "module", "lifecycle": "production", "owner": "group:default/checkout-team", "system": "system:commerce/platform",
+            "subcomponentOf": "component:storefront/checkout-page", "dependsOn": ["component:storefront/basket-adapter", "component:storefront/checkout-api-client"],
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "src/checkout/domain.ts", "line": 1 } }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "basket-adapter", "namespace": "storefront", "description": "Basket snapshot adapter" },
+          "spec": {
+            "type": "module", "lifecycle": "production", "owner": "group:default/checkout-team", "system": "system:commerce/platform",
+            "subcomponentOf": "component:storefront/checkout-domain", "dependsOn": ["resource:storefront/product-store"],
+            "architecture": {
+              "version": "0.1", "provenance": "declared", "source": { "path": "src/checkout/basket.ts", "line": 1 },
+              "interactions": [{ "type": "shares-state", "target": "resource:storefront/product-store", "provenance": "declared" }]
+            }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "checkout-api-client", "namespace": "storefront", "description": "Persistent cart API client" },
+          "spec": {
+            "type": "api-client", "lifecycle": "production", "owner": "group:default/checkout-team", "system": "system:commerce/platform",
+            "subcomponentOf": "component:storefront/checkout-domain", "consumesApis": ["api:cart/cart-api"],
+            "architecture": {
+              "version": "0.1", "provenance": "declared", "source": { "path": "src/checkout/client.ts", "line": 1 },
+              "interactions": [{ "type": "calls", "target": "api:cart/cart-api", "provenance": "declared", "description": "Load and save the user's cart across devices" }]
+            }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Resource",
+          "metadata": { "name": "product-store", "namespace": "storefront", "description": "Shared client-side product state" },
+          "spec": {
+            "type": "state", "owner": "group:default/catalog-team", "system": "system:commerce/platform",
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "src/product/store.ts", "line": 1 } }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Resource",
+          "metadata": { "name": "sentry", "namespace": "external", "description": "Sentry error reporting service" },
+          "spec": {
+            "type": "external-service", "owner": "group:default/platform-team", "system": "system:commerce/platform",
+            "architecture": { "version": "0.1", "provenance": "declared", "external": true, "source": { "path": "arch.config.yaml", "line": 20 } }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cart-service",
+      "entities": [
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "cart-service", "namespace": "cart", "description": "Persistent cart service" },
+          "spec": {
+            "type": "service", "lifecycle": "production", "owner": "group:default/cart-team", "system": "system:commerce/platform",
+            "providesApis": ["api:cart/cart-api"], "dependsOn": ["resource:commerce/commerce-db"],
+            "architecture": {
+              "version": "0.1", "provenance": "declared", "source": { "path": "src/CartController.java", "line": 1 },
+              "interactions": [{ "type": "writes", "target": "resource:commerce/commerce-db", "provenance": "declared" }]
+            }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "API",
+          "metadata": { "name": "cart-api", "namespace": "cart", "description": "Persistent cart REST contract" },
+          "spec": {
+            "type": "openapi", "lifecycle": "production", "owner": "group:default/cart-team", "system": "system:commerce/platform",
+            "definition": "openapi: 3.0.3\ninfo:\n  title: Cart API\n  version: 1.0.0\npaths:\n  /cart:\n    get:\n      responses:\n        '200':\n          description: Current cart\n",
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "contracts/cart.openapi.yaml", "line": 1 } }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Resource",
+          "metadata": { "name": "commerce-db", "namespace": "commerce", "description": "Shared commerce database" },
+          "spec": {
+            "type": "database", "owner": "group:default/platform-team", "system": "system:commerce/platform",
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "arch.config.yaml", "line": 20 } }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pricing-service",
+      "entities": [
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "Component",
+          "metadata": { "name": "pricing-service", "namespace": "pricing", "description": "Product pricing service" },
+          "spec": {
+            "type": "service", "lifecycle": "production", "owner": "group:default/catalog-team", "system": "system:commerce/platform",
+            "providesApis": ["api:pricing/pricing-api"], "dependsOn": ["resource:commerce/commerce-db"],
+            "architecture": {
+              "version": "0.1", "provenance": "declared", "source": { "path": "src/PricingController.java", "line": 1 },
+              "interactions": [{ "type": "reads", "target": "resource:commerce/commerce-db", "provenance": "declared" }]
+            }
+          }
+        },
+        {
+          "apiVersion": "backstage.io/v1alpha1", "kind": "API",
+          "metadata": { "name": "pricing-api", "namespace": "pricing", "description": "Product pricing REST contract" },
+          "spec": {
+            "type": "openapi", "lifecycle": "production", "owner": "group:default/catalog-team", "system": "system:commerce/platform",
+            "definition": "openapi: 3.0.3\ninfo:\n  title: Pricing API\n  version: 1.0.0\npaths:\n  /prices:\n    get:\n      responses:\n        '200':\n          description: Current product prices\n",
+            "architecture": { "version": "0.1", "provenance": "declared", "source": { "path": "contracts/pricing.openapi.yaml", "line": 1 } }
+          }
+        }
+      ]
+    }
+  ]
+}

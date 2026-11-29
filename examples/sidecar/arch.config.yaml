@@ -1,0 +1,28 @@
+version: '0.1'
+namespace: sidecar
+application: component:sidecar/service
+defaults:
+  system: system:sidecar/product
+  owner: group:default/example-team
+  lifecycle: experimental
+output: arch.catalog.yaml
+include:
+  - src/**/*
+entities:
+  - apiVersion: backstage.io/v1alpha1
+    kind: System
+    metadata:
+      name: product
+      description: Synthetic sidecar-only system
+    spec:
+      owner: group:default/example-team
+  - apiVersion: backstage.io/v1alpha1
+    kind: Component
+    metadata:
+      name: service
+      description: Service declared without a language-specific source adapter
+    spec:
+      type: service
+      lifecycle: experimental
+      owner: group:default/example-team
+      system: system:sidecar/product

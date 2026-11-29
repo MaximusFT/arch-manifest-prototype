@@ -1,0 +1,15 @@
+node_modules/
+coverage/
+dist/
+*.tgz
+.demo/
+.cache/
+artifacts/
+*.tsbuildinfo
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+examples/**/arch.catalog.yaml
+examples/**/architecture.mmd
