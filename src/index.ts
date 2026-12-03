@@ -8,3 +8,4 @@ export { runCli } from './cli.ts';
 export { initializeRepository, type InitialSettings } from './init.ts';
 export { catalogToMermaid } from './graph.ts';
 export { validateEvidence, type RuntimeEvidence, type RuntimeObservation } from './evidence.ts';
+export { analyzeDrift, type DriftFinding, type DriftReport } from './drift.ts';

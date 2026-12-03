@@ -384,7 +384,7 @@ The [v0.1 JSON schema](./evidence.schema.json) describes a separate evidence doc
 - `coveredCallers` lists the components whose outgoing calls were monitored during the scenario. An empty list means no coverage was recorded. Even with coverage, an absent observation only describes this run.
 - Each observation has an ID unique within the document and the type `calls`. The source is a component ref and the target is an API ref. Both use full, lowercase Backstage refs. Omit an endpoint when the mapping is unavailable and retain the observation ID for traceability. The same call may occur several times with distinct IDs.
 
-`validateEvidence(input)` validates a parsed JSON document with Ajv, enforces unique observation IDs, and returns a typed copy. Resolving refs against a catalog and comparing observations with declarations are later stages.
+`validateEvidence(input)` validates parsed JSON and enforces unique observation IDs. `await analyzeDrift(catalogs, evidence)` compares observations with explicit `calls` declarations in parsed catalogs and returns a report tied to the evidence run. An undeclared call is a finding to investigate. The report marks a declared call as `not_observed` only for a covered caller when no unresolved observation could match it.
 
 ## Limitations and Safety
 

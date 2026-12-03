@@ -55,13 +55,15 @@ try {
   const api = await execute(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { readFile } from 'node:fs/promises';
-    import { parseCatalogYaml, mergeCatalogs, validateEvidence } from '${packed.name}';
+    import { analyzeDrift, parseCatalogYaml, mergeCatalogs, validateEvidence } from '${packed.name}';
     import schema from '${packed.name}/evidence.schema.json' with { type: 'json' };
     const entities = await parseCatalogYaml(await readFile('arch.catalog.yaml', 'utf8'));
     assert.equal((await mergeCatalogs([entities])).entities.length, 1);
     assert.equal(schema.$id, 'urn:arch:evidence:0.1');
     const evidence = JSON.parse(await readFile('node_modules/${packed.name}/examples/commerce/arch.evidence.json', 'utf8'));
     assert.equal(validateEvidence(evidence).observations.length, 3);
+    const report = await analyzeDrift([entities], evidence);
+    assert.deepEqual(report.findings.map(finding => finding.status), ['unresolved', 'unresolved', 'unresolved']);
     console.log('Installed library API: passed');
   `], { cwd: consumer });
   assert.match(api.stdout, /passed/);
