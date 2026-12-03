@@ -376,6 +376,16 @@ const entities = await extractCatalog([
 
 `extractRepository(root, config, configPath?)` reads selected real files and records the actual config path. `diffCatalogs(before, after)` compares entity arrays; an empty array represents an absent baseline. `encodeCatalogYaml(entities)` serializes the generated Backstage stream; `parseConfigYaml` and `parseCatalogYaml` load YAML safely into validated objects. `writeGeneratedCatalog` performs guarded atomic writes, while the CLI controls the command workflow.
 
+### Runtime Evidence Contract
+
+The [v0.1 JSON schema](./evidence.schema.json) describes a separate evidence document for one execution of one application version. See the [synthetic commerce fixture](./examples/commerce/arch.evidence.json) for a complete example.
+
+- `provenance` records the source, run ID within that source, application version, environment, and scenario.
+- `coveredCallers` lists the components whose outgoing calls were monitored during the scenario. An empty list means no coverage was recorded. Even with coverage, an absent observation only describes this run.
+- Each observation has an ID unique within the document and the type `calls`. The source is a component ref and the target is an API ref. Both use full, lowercase Backstage refs. Omit an endpoint when the mapping is unavailable and retain the observation ID for traceability. The same call may occur several times with distinct IDs.
+
+`validateEvidence(input)` validates a parsed JSON document with Ajv, enforces unique observation IDs, and returns a typed copy. Resolving refs against a catalog and comparing observations with declarations are later stages.
+
 ## Limitations and Safety
 
 - Declarations describe intended relationships, not observed runtime behavior. `check` detects stale generated output; it cannot prove that annotations still match the application's behavior.

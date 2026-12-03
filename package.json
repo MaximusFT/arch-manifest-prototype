@@ -17,12 +17,14 @@
       "import": "./dist/index.js"
     },
     "./catalog.schema.json": "./catalog.schema.json",
-    "./config.schema.json": "./config.schema.json"
+    "./config.schema.json": "./config.schema.json",
+    "./evidence.schema.json": "./evidence.schema.json"
   },
   "files": [
     "dist",
     "catalog.schema.json",
     "config.schema.json",
+    "evidence.schema.json",
     "README.md",
     ".agents/skills",
     "examples"

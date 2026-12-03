@@ -1,0 +1,33 @@
+{
+  "version": "0.1",
+  "provenance": {
+    "source": "commerce-fixture",
+    "runId": "restore-basket-001",
+    "applicationVersion": "commerce-example-0.1",
+    "environment": "synthetic",
+    "scenario": "restore-basket-from-comparison-page"
+  },
+  "coveredCallers": [
+    "component:storefront/basket-domain",
+    "component:storefront/comparison-page"
+  ],
+  "observations": [
+    {
+      "id": "basket-restore",
+      "type": "calls",
+      "source": "component:storefront/basket-domain",
+      "target": "api:cart/cart-api"
+    },
+    {
+      "id": "comparison-cart",
+      "type": "calls",
+      "source": "component:storefront/comparison-page",
+      "target": "api:cart/cart-api"
+    },
+    {
+      "id": "comparison-unmapped",
+      "type": "calls",
+      "source": "component:storefront/comparison-page"
+    }
+  ]
+}

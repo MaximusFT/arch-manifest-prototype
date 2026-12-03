@@ -16,6 +16,7 @@ try {
   const paths = new Set(packed.files.map(file => file.path));
   for (const path of [
     'dist/bin.js', 'dist/index.js', 'dist/index.d.ts', 'catalog.schema.json', 'config.schema.json',
+    'evidence.schema.json', 'examples/commerce/arch.evidence.json',
     '.agents/skills/architecture-catalog/SKILL.md', 'examples/commerce/storefront/arch.config.yaml', 'examples/sidecar/arch.config.yaml',
   ]) {
     assert.equal(paths.has(path), true, `Missing packed file: ${path}`);
@@ -54,9 +55,13 @@ try {
   const api = await execute(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { readFile } from 'node:fs/promises';
-    import { parseCatalogYaml, mergeCatalogs } from '${packed.name}';
+    import { parseCatalogYaml, mergeCatalogs, validateEvidence } from '${packed.name}';
+    import schema from '${packed.name}/evidence.schema.json' with { type: 'json' };
     const entities = await parseCatalogYaml(await readFile('arch.catalog.yaml', 'utf8'));
     assert.equal((await mergeCatalogs([entities])).entities.length, 1);
+    assert.equal(schema.$id, 'urn:arch:evidence:0.1');
+    const evidence = JSON.parse(await readFile('node_modules/${packed.name}/examples/commerce/arch.evidence.json', 'utf8'));
+    assert.equal(validateEvidence(evidence).observations.length, 3);
     console.log('Installed library API: passed');
   `], { cwd: consumer });
   assert.match(api.stdout, /passed/);

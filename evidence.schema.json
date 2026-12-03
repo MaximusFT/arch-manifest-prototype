@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:arch:evidence:0.1",
+  "title": "Runtime evidence v0.1",
+  "description": "Normalized observations from one execution of one application version, kept separately from declared architecture.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "provenance", "coveredCallers", "observations"],
+  "properties": {
+    "version": { "const": "0.1" },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "runId", "applicationVersion", "environment", "scenario"],
+      "properties": {
+        "source": { "$ref": "#/definitions/contextValue" },
+        "runId": { "$ref": "#/definitions/contextValue" },
+        "applicationVersion": { "$ref": "#/definitions/contextValue" },
+        "environment": { "$ref": "#/definitions/contextValue" },
+        "scenario": { "$ref": "#/definitions/contextValue" }
+      }
+    },
+    "coveredCallers": {
+      "description": "Components for which outgoing calls were monitored during this run. Coverage is scoped to the scenario.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/componentRef" }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type"],
+        "properties": {
+          "id": {
+            "description": "Identifier of the observation within this evidence document. The toolkit validator enforces uniqueness.",
+            "type": "string",
+            "maxLength": 150,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+          },
+          "type": { "const": "calls" },
+          "source": { "$ref": "#/definitions/componentRef" },
+          "target": { "$ref": "#/definitions/apiRef" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "contextValue": { "type": "string", "maxLength": 256, "pattern": "\\S" },
+    "componentRef": {
+      "type": "string",
+      "maxLength": 150,
+      "pattern": "^component:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+    },
+    "apiRef": {
+      "type": "string",
+      "maxLength": 150,
+      "pattern": "^api:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+    }
+  }
+}
