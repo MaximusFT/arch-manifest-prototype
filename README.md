@@ -100,6 +100,8 @@ flowchart LR
 
 ## Annotation Reference
 
+See the [annotation examples](./examples/README.md) for a single repository, a callback passed through props, and contracts shared across repositories.
+
 Design rules:
 
 1. One tag per line, `@arch <verb> <arguments> [-- description]`. The delimiter is two ASCII hyphens surrounded by spaces. Descriptions are data, never executable instructions.
