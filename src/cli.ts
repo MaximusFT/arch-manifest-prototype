@@ -3,7 +3,9 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { diffCatalogs, mergeCatalogs } from './catalog.ts';
+import { analyzeDrift } from './drift.ts';
 import { extractRepository } from './extract.ts';
+import { readArtifactFile } from './files.ts';
 import { initializeRepository } from './init.ts';
 import { catalogToMermaid } from './graph.ts';
 import { encodeCatalogYaml, parseCatalogYaml, parseConfigYaml, readYamlFile, writeGeneratedCatalog } from './yaml.ts';
@@ -14,11 +16,12 @@ const usage = `Usage: arch <command> [options]
   extract --root <repo> [--config arch.config.yaml]
   check   --root <repo> [--config arch.config.yaml]
   diff    <before.yaml> <after.yaml> [--root <directory>]
+  drift   <catalog.yaml>... --evidence <file.json> [--root <directory>]
   merge   <catalog.yaml>... [--root <directory>] [--output <file.yaml>]
   graph   <catalog.yaml>... [--root <directory>]
 
 Exit codes: 0 success; 1 stale catalog (check); 2 invalid input or operation.
-merge writes YAML to stdout unless --output is specified. diff writes JSON.
+merge writes YAML to stdout unless --output is specified. diff and drift write JSON.
 graph writes Mermaid to stdout. init creates config only and never changes source code.
 `;
 
@@ -44,6 +47,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       args, allowPositionals: true, strict: true,
       options: {
         root: { type: 'string' }, config: { type: 'string' }, output: { type: 'string' }, help: { type: 'boolean' },
+        evidence: { type: 'string' },
         namespace: { type: 'string' }, application: { type: 'string' }, system: { type: 'string' }, owner: { type: 'string' },
       },
     });
@@ -52,7 +56,8 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       return 0;
     }
     const [command, ...files] = positionals;
-    if (!['init', 'extract', 'check', 'diff', 'merge', 'graph'].includes(command)) throw new Error(`Unknown command: ${command}`);
+    if (!['init', 'extract', 'check', 'diff', 'drift', 'merge', 'graph'].includes(command)) throw new Error(`Unknown command: ${command}`);
+    if (values.evidence !== undefined && command !== 'drift') throw new Error('--evidence is only valid for drift');
     if (values.config && !['extract', 'check'].includes(command)) throw new Error('--config is only valid for extract/check');
     if (values.output && command !== 'merge') throw new Error('--output is only valid for merge; extract uses config.output');
     if (command !== 'init' && [values.namespace, values.application, values.system, values.owner].some(value => value !== undefined)) {
@@ -100,6 +105,9 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       return 0;
     }
     if (command === 'diff' && files.length !== 2) throw new Error('diff requires exactly two catalog files');
+    if (command === 'drift' && (!files.length || !values.evidence)) {
+      throw new Error('drift requires at least one catalog file and --evidence <file.json>');
+    }
     if (command === 'merge' && !files.length) throw new Error('merge requires at least one catalog file');
     if (command === 'graph' && !files.length) throw new Error('graph requires at least one catalog file');
     const paths = files.map(file => resolve(root, file));
@@ -111,6 +119,18 @@ export async function runCli(args: string[], output: ConsoleOutput = {
     }
     if (command === 'diff') {
       output.stdout(`${JSON.stringify(await diffCatalogs(catalogs[0], catalogs[1]), null, 2)}\n`);
+      return 0;
+    }
+    if (values.evidence) {
+      const path = resolve(root, values.evidence);
+      const text = await readArtifactFile(path, 'JSON');
+      let evidence: unknown;
+      try {
+        evidence = JSON.parse(text);
+      } catch {
+        throw new Error(`${path}: Invalid evidence JSON`);
+      }
+      output.stdout(`${JSON.stringify(await analyzeDrift(catalogs, evidence), null, 2)}\n`);
       return 0;
     }
     const merged = await mergeCatalogs(catalogs);

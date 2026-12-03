@@ -1,16 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
 import { link, lstat, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { parseAllDocuments, stringify } from 'yaml';
 import { stringifyEntityRef } from '@backstage/catalog-model';
 import { validateCatalog, validateConfig, type CatalogEntity, type RepoConfig } from './catalog.ts';
+import { maxArtifactBytes, readArtifactFile } from './files.ts';
 
 export const GENERATED_MARKER = '# @arch generated catalog v0.1';
-const maxBytes = 16 * 1024 * 1024;
 
 function documents(text: string, path: string): unknown[] {
-  if (Buffer.byteLength(text) > maxBytes) throw new Error(`${path}: YAML exceeds 16 MiB`);
+  if (Buffer.byteLength(text) > maxArtifactBytes) throw new Error(`${path}: YAML exceeds 16 MiB`);
   const parsed = parseAllDocuments(text, { uniqueKeys: true, schema: 'core' });
   return parsed.map(document => {
     const issue = document.errors[0] ?? document.warnings[0];
@@ -42,25 +41,12 @@ export async function encodeCatalogYaml(input: unknown): Promise<string> {
       `${left.type}:${left.target}`.localeCompare(`${right.type}:${right.target}`, 'en'));
   }
   const text = `${GENERATED_MARKER}\n${entities.map(entity => stringify(entity, { sortMapEntries: true, lineWidth: 0 })).join('---\n')}`;
-  if (Buffer.byteLength(text) > maxBytes) throw new Error('Generated catalog exceeds 16 MiB');
+  if (Buffer.byteLength(text) > maxArtifactBytes) throw new Error('Generated catalog exceeds 16 MiB');
   return text;
 }
 
-export async function readYamlFile(path: string): Promise<string> {
-  const initial = await lstat(path);
-  if (!initial.isFile() || initial.isSymbolicLink()) throw new Error(`${path}: YAML input must be a regular file, not a symlink`);
-  if (initial.size > maxBytes) throw new Error(`${path}: YAML exceeds 16 MiB`);
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const details = await handle.stat();
-    if (!details.isFile()) throw new Error(`${path}: YAML input must be a regular file`);
-    if (details.size > maxBytes) throw new Error(`${path}: YAML exceeds 16 MiB`);
-    const text = await handle.readFile('utf8');
-    if (Buffer.byteLength(text) > maxBytes) throw new Error(`${path}: YAML exceeds 16 MiB`);
-    return text;
-  } finally {
-    await handle.close();
-  }
+export function readYamlFile(path: string): Promise<string> {
+  return readArtifactFile(path, 'YAML');
 }
 
 export async function writeGeneratedCatalog(path: string, text: string): Promise<'created' | 'updated' | 'unchanged'> {

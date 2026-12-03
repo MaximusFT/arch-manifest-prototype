@@ -332,6 +332,7 @@ npm run --silent arch -- init --root /path/to/repository --namespace storefront 
 npm run --silent arch -- extract --root /path/to/repository
 npm run --silent arch -- check --root /path/to/repository
 npm run --silent arch -- diff before.yaml after.yaml --root /path/to/catalogs
+npm run --silent arch -- drift storefront.yaml cart.yaml --evidence arch.evidence.json --root /path/to/catalogs
 npm run --silent arch -- merge first.yaml second.yaml --root /path/to/catalogs
 npm run --silent arch -- merge first.yaml second.yaml --root /path/to/catalogs --output combined.yaml
 npm run --silent arch -- graph combined.yaml --root /path/to/catalogs
@@ -342,6 +343,7 @@ npm run --silent arch -- graph combined.yaml --root /path/to/catalogs
 - `graph` writes a Mermaid flowchart of the declared model. Typed edges and unresolved targets remain explicit. It is an export format, not an interactive HLD/LLD viewer or evidence of runtime behavior.
 - `check` regenerates in memory and compares exact canonical YAML bytes. It returns 1 for missing/stale output and does not repair or mutate it. This is declaration freshness, not proof that declarations match runtime behavior.
 - `diff` reads two generated-profile catalogs and writes a structured JSON change report, including source-only entity changes.
+- `drift` compares one or more catalogs with an evidence JSON file (up to 16 MiB) and writes a JSON report to stdout. Exit 0 means the analysis completed, including reports with findings. Invalid inputs return 2.
 - `merge` writes a Backstage YAML stream to stdout, or atomically writes `--output`. Unresolved architecture references are listed on stderr and remain allowed for partial access. Duplicate entity ownership is an error; the command does not silently merge conflicting declarations.
 - No force-overwrite option exists. Hand-written output must be preserved; use a separate configured generated filename instead. Writer output mode is 0600; this is a local prototype, not a shared cloud publication workflow.
 

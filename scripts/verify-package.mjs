@@ -97,10 +97,13 @@ try {
   const diagram = await execute(binary, ['graph', ...exampleCatalogs], { cwd: consumer });
   assert.match(diagram.stdout, /^flowchart LR/);
   assert.match(diagram.stdout, /shares-state/);
+  const drift = await execute(binary, ['drift', ...exampleCatalogs, '--evidence', join(exampleRoot, 'arch.evidence.json')], { cwd: consumer });
+  assert.equal(drift.stderr, '');
+  assert.deepEqual(JSON.parse(drift.stdout).findings.map(finding => finding.status), ['confirmed', 'undeclared', 'unresolved']);
   const sidecarRoot = join(consumer, 'node_modules', packed.name, 'examples/sidecar');
   await execute(binary, ['extract', '--root', sidecarRoot], { cwd: consumer });
   await execute(binary, ['check', '--root', sidecarRoot], { cwd: consumer });
-  console.log('Isolated production tarball: init/extract/check/diff/merge/graph, examples, library import and TypeScript consumer passed');
+  console.log('Isolated production tarball: init/extract/check/diff/drift/merge/graph, examples, library import and TypeScript consumer passed');
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }

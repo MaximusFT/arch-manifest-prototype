@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,6 +129,53 @@ test('diff reads real YAML inputs and reports a changed business entity', async 
   assert.equal(JSON.parse(result.stdout).entities.changed[0].kind, 'content');
 });
 
+test('drift resolves paths from --root and writes a JSON report for undeclared calls', async context => {
+  const root = await repository(context);
+  assert.equal((await invoke(['extract', '--root', root])).code, 0);
+  const catalogPath = join(root, config.output);
+  const catalogBefore = await readFile(catalogPath, 'utf8');
+  const pricing = commerce.repositories.find(repository => repository.name === 'pricing-service');
+  await writeFile(join(root, 'pricing.yaml'), await encodeCatalogYaml(pricing.entities));
+  const fixture = JSON.parse(await readFile(new URL('../examples/commerce/arch.evidence.json', import.meta.url), 'utf8'));
+  const evidence = JSON.stringify({
+    ...fixture,
+    coveredCallers: ['component:storefront/basket'],
+    observations: [{
+      id: 'basket-pricing', type: 'calls', source: 'component:storefront/basket', target: 'api:pricing/pricing-api',
+    }],
+  });
+  const evidencePath = join(root, 'evidence.json');
+  await writeFile(evidencePath, evidence);
+  const result = await invoke(['drift', config.output, 'pricing.yaml', '--evidence', 'evidence.json', '--root', root]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.provenance.runId, fixture.provenance.runId);
+  assert.deepEqual(report.findings.map(finding => finding.status), ['undeclared']);
+  assert.equal(await readFile(catalogPath, 'utf8'), catalogBefore);
+  assert.equal(await readFile(evidencePath, 'utf8'), evidence);
+});
+
+test('drift returns code 2 with no report for invalid evidence files', async context => {
+  const root = await repository(context);
+  assert.equal((await invoke(['extract', '--root', root])).code, 0);
+  await writeFile(join(root, 'malformed.json'), '{');
+  await writeFile(join(root, 'wrong-shape.json'), '[]');
+  await writeFile(join(root, 'too-large.json'), '');
+  await truncate(join(root, 'too-large.json'), 16 * 1024 * 1024 + 1);
+  for (const [file, message] of [
+    ['malformed.json', /Invalid evidence JSON/],
+    ['wrong-shape.json', /Invalid runtime evidence/],
+    ['too-large.json', /JSON exceeds 16 MiB/],
+    ['src', /JSON input must be a regular file/],
+  ]) {
+    const result = await invoke(['drift', config.output, '--evidence', file, '--root', root]);
+    assert.equal(result.code, 2);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, message);
+  }
+});
+
 test('merge consumes three YAML catalogs and produces a complete stream on stdout', async context => {
   const root = await repository(context);
   const files = [];
@@ -165,6 +212,9 @@ test('merge can atomically write a separate output but cannot replace an input',
 for (const [args, pattern] of [
   [['unknown'], /Unknown command/],
   [['diff'], /exactly two/],
+  [['drift', 'catalog.yaml'], /requires at least one catalog file and --evidence/],
+  [['drift', '--evidence', 'evidence.json'], /requires at least one catalog file and --evidence/],
+  [['diff', '--evidence', 'evidence.json'], /only valid for drift/],
   [['merge'], /at least one/],
   [['extract', '--output', 'override.yaml'], /only valid for merge/],
   [['merge', '--config', 'override.yaml'], /only valid for extract\/check/],
