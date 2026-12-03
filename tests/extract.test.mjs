@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { extractCatalog, extractRepository } from '../src/extract.ts';
+import { createLinkFixture } from './fixtures/links.mjs';
 
 const config = {
   version: '0.1', namespace: 'storefront', application: 'component:storefront/basket',
@@ -224,7 +225,7 @@ test('selected source symlinks are rejected before reading their target', async 
   const outside = await mkdtemp(join(tmpdir(), 'arch-outside-'));
   context.after(() => rm(outside, { recursive: true, force: true }));
   await writeFile(join(outside, 'foreign.ts'), '// @arch component foreign module -- Outside');
-  await symlink(join(outside, 'foreign.ts'), join(root, 'src/foreign.ts'));
+  await createLinkFixture(join(outside, 'foreign.ts'), join(root, 'src/foreign.ts'));
   await assert.rejects(extractRepository(root, config), /Source symlink is not allowed/);
 });
 
@@ -267,7 +268,7 @@ test('a selected directory symlink cannot import outside code', async context =>
   const outside = await mkdtemp(join(tmpdir(), 'arch-outside-dir-'));
   context.after(() => rm(outside, { recursive: true, force: true }));
   await writeFile(join(outside, 'foreign.ts'), '// @arch component foreign module -- Outside');
-  await symlink(outside, join(root, 'src/outside'));
+  await createLinkFixture(outside, join(root, 'src/outside'), 'dir');
   try {
     const result = await extractRepository(root, config);
     assert.deepEqual(result.map(entity => entity.metadata.name), ['basket']);

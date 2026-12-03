@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { stringify } from 'yaml';
 import { runCli } from '../src/cli.ts';
 import { encodeCatalogYaml, parseCatalogYaml, parseConfigYaml } from '../src/yaml.ts';
 import { catalogToMermaid } from '../src/graph.ts';
+import { createLinkFixture } from './fixtures/links.mjs';
 
 const config = {
   version: '0.1', namespace: 'storefront', application: 'component:storefront/basket',
@@ -100,7 +101,9 @@ test('custom config records its actual source path on inline entities', async co
 
 test('CLI refuses config symlinks and does not create output', async context => {
   const root = await repository(context);
-  await symlink(join(root, 'arch.config.yaml'), join(root, 'alias.yaml'));
+  const target = join(root, 'src', 'settings.yaml');
+  await writeFile(target, stringify(config));
+  await createLinkFixture(target, join(root, 'alias.yaml'));
   const result = await invoke(['extract', '--root', root, '--config', 'alias.yaml']);
   assert.equal(result.code, 2);
   assert.match(result.stderr, /symlink/);
@@ -255,9 +258,9 @@ test('merge refuses duplicate entity ownership and writes no output', async cont
 
 test('output symlink makes check fail without altering the target', async context => {
   const root = await repository(context);
-  const target = join(root, 'manual.yaml');
+  const target = join(root, 'src', 'manual.yaml');
   await writeFile(target, 'manual: true\n');
-  await symlink(target, join(root, config.output));
+  await createLinkFixture(target, join(root, config.output));
   const result = await invoke(['check', '--root', root]);
   assert.equal(result.code, 2);
   assert.match(result.stderr, /symlink/);

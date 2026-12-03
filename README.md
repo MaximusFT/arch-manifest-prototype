@@ -24,7 +24,7 @@ npm run verify
 npm run demo
 ```
 
-The demo creates a fresh `.demo/commerce-*` directory containing three extracted catalogs, `combined.yaml` and `architecture.mmd`. It does not alter the bundled source examples or run their code. This is a synthetic architecture example, not a working commerce application.
+The demo creates a fresh `.demo/commerce-*` directory with three extracted catalogs, `combined.yaml`, `architecture.mmd`, and `arch.drift.json`. The report compares the combined catalog with the bundled synthetic evidence.
 
 ### Use in Your Repository
 

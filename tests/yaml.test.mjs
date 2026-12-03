@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { encodeCatalogYaml, GENERATED_MARKER, parseCatalogYaml, parseConfigYaml, readYamlFile, writeGeneratedCatalog } from '../src/yaml.ts';
+import { createLinkFixture } from './fixtures/links.mjs';
 
 const config = {
   version: '0.1', namespace: 'storefront', application: 'component:storefront/basket',
@@ -90,10 +91,11 @@ test('even a marked catalog-info.yaml cannot be overwritten', async context => {
 
 test('output symlink does not alter its target', async context => {
   const root = await directory(context);
-  const target = join(root, 'manual.yaml');
+  await mkdir(join(root, 'manual'));
+  const target = join(root, 'manual', 'manual.yaml');
   await writeFile(target, 'manual: true\n');
   const path = join(root, 'arch.catalog.yaml');
-  await symlink(target, path);
+  await createLinkFixture(target, path);
   await assert.rejects(writeGeneratedCatalog(path, await encodeCatalogYaml(entities)), /symlink/);
   assert.equal(await readFile(target, 'utf8'), 'manual: true\n');
 });
@@ -101,10 +103,11 @@ test('output symlink does not alter its target', async context => {
 test('YAML reading rejects non-file and symlink inputs before opening them', async context => {
   const root = await directory(context);
   await assert.rejects(readYamlFile(root), /regular file/);
-  const target = join(root, 'target.yaml');
+  await mkdir(join(root, 'manual'));
+  const target = join(root, 'manual', 'target.yaml');
   await writeFile(target, 'version: "0.1"\n');
   const alias = join(root, 'alias.yaml');
-  await symlink(target, alias);
+  await createLinkFixture(target, alias);
   await assert.rejects(readYamlFile(alias), /symlink/);
 });
 

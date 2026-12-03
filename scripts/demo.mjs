@@ -16,10 +16,15 @@ for (const repository of ['storefront', 'cart', 'pricing']) {
   catalogs.push(join(directory, 'arch.catalog.yaml'));
 }
 if (await runCli(['merge', ...catalogs, '--root', root, '--output', 'combined.yaml']) !== 0) throw new Error('Demo merge failed');
-let diagram = '';
-const code = await runCli(['graph', 'combined.yaml', '--root', root], {
-  stdout: text => { diagram += text; }, stderr: text => process.stderr.write(text),
-});
-if (code !== 0) throw new Error('Demo graph failed');
-await writeFile(join(root, 'architecture.mmd'), diagram, { flag: 'wx' });
-console.log(`Demo artifacts: ${root}\nCatalog: combined.yaml\nDiagram: architecture.mmd`);
+for (const [command, options, artifact] of [
+  ['graph', [], 'architecture.mmd'],
+  ['drift', ['--evidence', 'arch.evidence.json'], 'arch.drift.json'],
+]) {
+  let contents = '';
+  const code = await runCli([command, 'combined.yaml', ...options, '--root', root], {
+    stdout: text => { contents += text; }, stderr: text => process.stderr.write(text),
+  });
+  if (code !== 0) throw new Error(`Demo ${command} failed`);
+  await writeFile(join(root, artifact), contents, { flag: 'wx' });
+}
+console.log(`Demo artifacts: ${root}\nCatalog: combined.yaml\nDiagram: architecture.mmd\nDrift report: arch.drift.json`);

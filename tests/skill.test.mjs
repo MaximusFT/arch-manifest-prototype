@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 
 test('bundled architecture skill has valid discovery frontmatter and maintenance gates', async () => {
   const text = await readFile(new URL('../.agents/skills/architecture-catalog/SKILL.md', import.meta.url), 'utf8');
-  const matched = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  const matched = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   assert.ok(matched);
   const metadata = parse(matched[1]);
   assert.equal(metadata.name, 'architecture-catalog');

@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
+const npmCli = process.env.npm_execpath;
+function runNpm(args, cwd) {
+  return npmCli ? execute(process.execPath, [npmCli, ...args], { cwd }) : execute('npm', args, { cwd });
+}
+
 const project = fileURLToPath(new URL('../', import.meta.url));
 const temporary = await mkdtemp(join(tmpdir(), 'arch-package-'));
 try {
-  await execute('npm', ['run', 'build'], { cwd: project });
-  const { stdout } = await execute('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], { cwd: project });
+  await runNpm(['run', 'build'], project);
+  const { stdout } = await runNpm(['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], project);
   const [packed] = JSON.parse(stdout);
   const paths = new Set(packed.files.map(file => file.path));
   for (const path of [
@@ -31,11 +36,12 @@ try {
   const consumer = join(temporary, 'consumer');
   await mkdir(join(consumer, 'src'), { recursive: true });
   await writeFile(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-  await execute('npm', [
+  await runNpm([
     'install', join(temporary, packed.filename), '--omit=dev', '--ignore-scripts',
     '--strict-ssl=false', '--registry=https://registry.npmjs.org', '--no-audit', '--no-fund',
-  ], { cwd: consumer });
-  const installed = JSON.parse(await readFile(join(consumer, 'node_modules', packed.name, 'package.json'), 'utf8'));
+  ], consumer);
+  const installedRoot = join(consumer, 'node_modules', packed.name);
+  const installed = JSON.parse(await readFile(join(installedRoot, 'package.json'), 'utf8'));
   assert.equal(installed.dependencies.typescript, '5.9.3');
   await writeFile(join(consumer, 'src/app.ts'), '// @arch component app website -- Isolated test application');
   await writeFile(join(consumer, 'arch.config.yaml'), [
@@ -44,13 +50,18 @@ try {
     '  lifecycle: experimental', 'output: arch.catalog.yaml', 'include:', '  - src/**/*', '',
   ].join('\n'));
   const binary = join(consumer, 'node_modules/.bin/arch');
-  const extracted = await execute(binary, ['extract', '--root', consumer], { cwd: consumer });
+  const windows = process.platform === 'win32';
+  if (windows) await access(`${binary}.cmd`);
+  const runArch = args => windows
+    ? execute(process.execPath, [join(installedRoot, installed.bin.arch), ...args], { cwd: consumer })
+    : execute(binary, args, { cwd: consumer });
+  const extracted = await runArch(['extract', '--root', consumer]);
   assert.match(extracted.stdout, /^created:/);
-  const checked = await execute(binary, ['check', '--root', consumer], { cwd: consumer });
+  const checked = await runArch(['check', '--root', consumer]);
   assert.match(checked.stdout, /^Current:/);
-  const diff = await execute(binary, ['diff', 'arch.catalog.yaml', 'arch.catalog.yaml'], { cwd: consumer });
+  const diff = await runArch(['diff', 'arch.catalog.yaml', 'arch.catalog.yaml']);
   assert.deepEqual(JSON.parse(diff.stdout).entities.changed, []);
-  const merge = await execute(binary, ['merge', 'arch.catalog.yaml'], { cwd: consumer });
+  const merge = await runArch(['merge', 'arch.catalog.yaml']);
   assert.match(merge.stdout, /^# @arch generated catalog v0.1/);
   const api = await execute(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
@@ -84,25 +95,25 @@ try {
   ], { cwd: consumer });
   const initRoot = join(consumer, 'initialized');
   await mkdir(initRoot);
-  await execute(binary, ['init', '--root', initRoot, '--namespace', 'new', '--application', 'app', '--system', 'product', '--owner', 'team'], { cwd: consumer });
+  await runArch(['init', '--root', initRoot, '--namespace', 'new', '--application', 'app', '--system', 'product', '--owner', 'team']);
   assert.match(await readFile(join(initRoot, 'arch.config.yaml'), 'utf8'), /component:new\/app/);
-  const exampleRoot = join(consumer, 'node_modules', packed.name, 'examples/commerce');
+  const exampleRoot = join(installedRoot, 'examples/commerce');
   const exampleCatalogs = [];
   for (const repository of ['storefront', 'cart', 'pricing']) {
     const root = join(exampleRoot, repository);
-    await execute(binary, ['extract', '--root', root], { cwd: consumer });
-    await execute(binary, ['check', '--root', root], { cwd: consumer });
+    await runArch(['extract', '--root', root]);
+    await runArch(['check', '--root', root]);
     exampleCatalogs.push(join(root, 'arch.catalog.yaml'));
   }
-  const diagram = await execute(binary, ['graph', ...exampleCatalogs], { cwd: consumer });
+  const diagram = await runArch(['graph', ...exampleCatalogs]);
   assert.match(diagram.stdout, /^flowchart LR/);
   assert.match(diagram.stdout, /shares-state/);
-  const drift = await execute(binary, ['drift', ...exampleCatalogs, '--evidence', join(exampleRoot, 'arch.evidence.json')], { cwd: consumer });
+  const drift = await runArch(['drift', ...exampleCatalogs, '--evidence', join(exampleRoot, 'arch.evidence.json')]);
   assert.equal(drift.stderr, '');
   assert.deepEqual(JSON.parse(drift.stdout).findings.map(finding => finding.status), ['confirmed', 'undeclared', 'unresolved']);
-  const sidecarRoot = join(consumer, 'node_modules', packed.name, 'examples/sidecar');
-  await execute(binary, ['extract', '--root', sidecarRoot], { cwd: consumer });
-  await execute(binary, ['check', '--root', sidecarRoot], { cwd: consumer });
+  const sidecarRoot = join(installedRoot, 'examples/sidecar');
+  await runArch(['extract', '--root', sidecarRoot]);
+  await runArch(['check', '--root', sidecarRoot]);
   console.log('Isolated production tarball: init/extract/check/diff/drift/merge/graph, examples, library import and TypeScript consumer passed');
 } finally {
   await rm(temporary, { recursive: true, force: true });
