@@ -22,10 +22,10 @@ function documents(text: string, path: string): unknown[] {
   });
 }
 
-export async function parseConfigYaml(text: string, path = 'arch.config.yaml'): Promise<RepoConfig> {
+export async function parseConfigYaml(text: string, path = 'arch.config.yaml', readDefinition?: (path: string, output: string) => Promise<string>): Promise<RepoConfig> {
   const parsed = documents(text, path);
   if (parsed.length !== 1) throw new Error(`${path}: Configuration requires exactly one YAML document`);
-  return validateConfig(parsed[0]);
+  return validateConfig(parsed[0], readDefinition);
 }
 
 export async function parseCatalogYaml(text: string, path = 'arch.catalog.yaml'): Promise<CatalogEntity[]> {

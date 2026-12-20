@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Architecture Explorer</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <h1>Architecture Explorer</h1>
+    <span class="local-status">Local catalog</span>
+    <span id="catalog-count" class="catalog-count"></span>
+  </header>
+  <div class="workspace">
+    <aside class="navigator" aria-label="Catalog navigation">
+      <div class="section-heading"><h2>Catalog</h2><span id="root-count" class="number"></span></div>
+      <label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Find a component" aria-label="Find a component" autocomplete="off"></label>
+      <nav id="components" aria-label="Components"></nav>
+      <section id="scenario-nav" class="scenario-nav" aria-label="Scenarios" hidden></section>
+    </aside>
+    <main class="work-area">
+      <header class="view-header">
+        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Architecture level"></nav>
+        <div class="view-title"><h2 id="view-title">Overview</h2><span id="view-type" class="badge">HLD</span></div>
+      </header>
+      <section class="viewport" aria-label="Architecture diagram">
+        <svg id="graph" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Interactive architecture graph"></svg>
+        <div id="graph-status" class="graph-status" role="status">Loading catalog</div>
+        <div class="canvas-tools" aria-label="Graph controls">
+          <button type="button" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+          <output id="scale" aria-label="Current zoom">100%</output>
+          <button type="button" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+          <button type="button" id="fit" title="Fit diagram" aria-label="Fit diagram">⛶</button>
+        </div>
+      </section>
+      <footer id="legend" class="legend" aria-label="Relationship legend"></footer>
+    </main>
+    <aside id="inspector" class="inspector" aria-label="Inspector"></aside>
+  </div>
+</body>
+</html>

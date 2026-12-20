@@ -13,14 +13,14 @@ async function textFiles(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) files.push(...await textFiles(path));
-    else if (/\.(ts|mjs|json|yaml|md)$/.test(entry.name)) files.push(path);
+    else if (/\.(ts|js|mjs|json|yaml|md|html|css)$/.test(entry.name)) files.push(path);
   }
   return files;
 }
 
 test('public documentation and source files contain no Cyrillic or workstation paths', async () => {
   const files = [join(project, 'README.md'), join(project, 'package.json')];
-  for (const directory of ['src', 'scripts', 'tests', 'examples', '.agents']) {
+  for (const directory of ['src', 'scripts', 'tests', 'examples', '.agents', 'viewer']) {
     files.push(...await textFiles(join(project, directory)));
   }
   for (const path of files) {
@@ -36,14 +36,14 @@ test('public documentation and source files contain no Cyrillic or workstation p
 test('ignore rules exclude artifacts and keep the source distribution', async () => {
   const execute = promisify(execFile);
   for (const path of [
-    'node_modules/example.js', 'dist/index.js', '.demo/catalog.yaml', 'coverage/report.json',
+    'node_modules/example.js', 'dist/index.js', '.demo/catalog.yaml', '.local/snapshot.json', 'coverage/report.json',
     'package.tgz', '.env.local', '.DS_Store', 'debug.log', 'build.tsbuildinfo',
     'examples/commerce/cart/arch.catalog.yaml', 'examples/commerce/cart/architecture.mmd',
   ]) {
     await execute('git', ['check-ignore', '--no-index', '-q', path], { cwd: project });
   }
   for (const path of [
-    'src/catalog.ts', 'package-lock.json', 'catalog.schema.json', 'config.schema.json',
+    'src/catalog.ts', 'viewer/app.js', 'package-lock.json', 'catalog.schema.json', 'config.schema.json',
     '.agents/skills/architecture-catalog/SKILL.md', 'examples/commerce/cart/arch.config.yaml', '.env.example',
   ]) {
     await assert.rejects(execute('git', ['check-ignore', '--no-index', '-q', path], { cwd: project }), error => {

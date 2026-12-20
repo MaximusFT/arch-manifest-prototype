@@ -105,15 +105,30 @@ async function validateNative(entity: Entity): Promise<void> {
   await fieldPolicy.enforce(entity);
 }
 
-export async function validateConfig(input: unknown): Promise<RepoConfig> {
+export async function validateConfig(input: unknown, readDefinition?: (path: string, output: string) => Promise<string>): Promise<RepoConfig> {
   if (!configShape(input)) {
     throw new Error(`Invalid configuration: ${ajv.errorsText(configShape.errors)}`);
   }
   if (parseEntityRef(input.application).namespace !== input.namespace) {
     throw new Error('Application must belong to the configured namespace');
   }
-  for (const entity of input.entities ?? []) await validateNative(entity);
-  return structuredClone(input);
+  const config = structuredClone(input);
+  for (const entity of config.entities ?? []) {
+    if (entity.spec && 'definitionFile' in entity.spec) {
+      const file = entity.spec.definitionFile;
+      if (entity.kind !== 'API' || 'definition' in entity.spec || typeof file !== 'string' ||
+        !/^(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.(graphql|gql|yaml|yml|json)$/.test(file)) {
+        throw new Error('API definitionFile requires a repository-relative contract file and no inline definition');
+      }
+      if (!readDefinition) throw new Error('API definitionFile requires repository-aware loading');
+      const definition = await readDefinition(file, config.output);
+      if (!definition.trim()) throw new Error(`Empty API definition file: ${file}`);
+      entity.spec.definition = definition;
+      delete entity.spec.definitionFile;
+    }
+    await validateNative(entity);
+  }
+  return config;
 }
 
 export async function validateCatalog(input: unknown): Promise<CatalogEntity[]> {

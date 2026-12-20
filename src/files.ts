@@ -3,7 +3,11 @@ import { lstat, open } from 'node:fs/promises';
 
 export const maxArtifactBytes = 16 * 1024 * 1024;
 
-export async function readArtifactFile(path: string, format: 'JSON' | 'YAML'): Promise<string> {
+export async function readArtifactFile(path: string, format: 'JSON' | 'YAML' | 'API definition'): Promise<string> {
+  return (await readArtifactBytes(path, format)).toString('utf8');
+}
+
+export async function readArtifactBytes(path: string, format: 'JSON' | 'YAML' | 'API definition'): Promise<Buffer> {
   const initial = await lstat(path);
   if (!initial.isFile() || initial.isSymbolicLink()) {
     throw new Error(`${path}: ${format} input must be a regular file, not a symlink`);
@@ -14,9 +18,9 @@ export async function readArtifactFile(path: string, format: 'JSON' | 'YAML'): P
     const details = await handle.stat();
     if (!details.isFile()) throw new Error(`${path}: ${format} input must be a regular file`);
     if (details.size > maxArtifactBytes) throw new Error(`${path}: ${format} exceeds 16 MiB`);
-    const text = await handle.readFile('utf8');
-    if (Buffer.byteLength(text) > maxArtifactBytes) throw new Error(`${path}: ${format} exceeds 16 MiB`);
-    return text;
+    const bytes = await handle.readFile();
+    if (bytes.length > maxArtifactBytes) throw new Error(`${path}: ${format} exceeds 16 MiB`);
+    return bytes;
   } finally {
     await handle.close();
   }

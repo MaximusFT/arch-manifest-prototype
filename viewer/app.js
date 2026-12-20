@@ -1,0 +1,577 @@
+import { layoutGraph, nodeHeight, nodeWidth, routeEdge } from './layout.js';
+import { registerTools } from './webmcp.js';
+
+const get = id => document.getElementById(id);
+const svg = get('graph');
+const mobile = matchMedia('(max-width: 780px)');
+const shapes = new Map();
+let model;
+let nodes;
+let contracts;
+let edgesByRef;
+let scope;
+let selected;
+let relation;
+let scenario;
+let checks;
+let edgesById;
+let layout;
+let camera;
+let drag;
+
+function html(tag, text, style) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (style) element.className = style;
+  return element;
+}
+
+function shape(tag, attributes, text) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function button(text, action, style = 'text-button') {
+  const element = html('button', text, style);
+  element.type = 'button';
+  element.addEventListener('click', action);
+  return element;
+}
+
+const nameOf = ref => nodes.get(ref)?.name ?? ref.split('/').at(-1);
+const isComponent = ref => nodes.get(ref)?.kind === 'Component';
+const isMissing = ref => !nodes.has(ref);
+const edgeTone = edge => edge.type.startsWith('via ') || edge.type === 'calls' || edge.type === 'consumes' ? 'blue'
+  : ['part-of', 'depends-on'].includes(edge.type) ? 'muted' : 'teal';
+const nodeTone = ref => isMissing(ref) ? 'amber' : nodes.get(ref).kind === 'API' ? 'blue'
+  : nodes.get(ref).type === 'microfrontend' ? 'violet' : 'teal';
+const scopeEdges = local => [...new Set([...local].flatMap(ref => edgesByRef.get(ref) ?? []))]
+  .filter(edge => edge.type !== 'part-of' || (local.has(edge.source) && local.has(edge.target)));
+
+function scopeData() {
+  if (!scope) return { members: model.roots, edges: model.overview };
+  const local = new Set([scope, ...nodes.get(scope).children]);
+  const edges = scopeEdges(local);
+  return { members: [...new Set([...local, ...edges.flatMap(edge => [edge.source, edge.target])])], edges };
+}
+
+function currentLocation() {
+  const query = new URLSearchParams(location.hash.slice(1));
+  const requested = query.get('scope');
+  scope = requested && isComponent(requested) ? requested : null;
+  const candidate = query.get('node');
+  selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : scope;
+  relation = null;
+  render();
+}
+
+function storeLocation(push) {
+  const query = new URLSearchParams();
+  if (scope) query.set('scope', scope);
+  if (selected && selected !== scope) query.set('node', selected);
+  history[push ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${location.search}${query.size ? `#${query}` : ''}`);
+}
+
+function openScope(ref) {
+  const changed = scope !== ref;
+  scope = ref;
+  selected = ref;
+  relation = null;
+  storeLocation(changed);
+  render();
+  if (mobile.matches) get('view-title').scrollIntoView({ block: 'start' });
+}
+
+function selectNode(ref) {
+  selected = ref;
+  relation = null;
+  storeLocation(false);
+  updateSelection();
+  renderInspector();
+  if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
+}
+
+function selectEdge(edge) {
+  relation = edge;
+  selected = null;
+  storeLocation(false);
+  updateSelection();
+  renderInspector();
+  if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
+}
+
+function openReference(ref) {
+  if (isComponent(ref)) openScope(ref);
+  else selectNode(ref);
+}
+
+function renderNavigator() {
+  const query = get('search').value.trim().toLowerCase();
+  const matches = query ? model.nodes.filter(node => node.kind === 'Component' && `${node.ref} ${node.type}`.toLowerCase().includes(query)).map(node => node.ref) : model.roots;
+  const list = get('components');
+  list.replaceChildren();
+  for (const ref of matches) {
+    const link = button(undefined, () => openScope(ref), 'nav-button');
+    link.title = ref;
+    if (ref === scope) link.setAttribute('aria-current', 'true');
+    const icon = html('span', undefined, 'symbol');
+    icon.dataset.tone = nodeTone(ref);
+    link.append(icon, html('span', nameOf(ref)));
+    const count = nodes.get(ref).children.length;
+    if (count) {
+      const badge = html('span', count, 'number');
+      badge.setAttribute('aria-hidden', 'true');
+      link.append(badge);
+    }
+    list.append(link);
+  }
+  if (!matches.length) list.append(html('p', query ? 'No matching components' : 'No components', 'empty'));
+}
+
+async function querySnapshot(tool, args = {}) {
+  const params = new URLSearchParams({ tool, args: JSON.stringify(args) });
+  const response = await fetch(`/api/query?${params}`);
+  if (!response.ok) throw new Error('Snapshot query failed');
+  const result = await response.json();
+  if (result.snapshotId !== model.snapshot?.snapshotId) throw new Error('Snapshot changed. Reload the viewer.');
+  return result;
+}
+
+function showView(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'scope' && key !== 'edgeId')) {
+    throw new Error('Invalid view selection');
+  }
+  const { scope: target, edgeId } = input;
+  if (target !== undefined && !isComponent(target)) throw new Error('Unknown component');
+  const edge = edgeId === undefined ? undefined : edgesById.get(edgeId);
+  if (edgeId !== undefined && !edge) throw new Error('Unknown declared edge');
+  if (target !== undefined) openScope(target);
+  else if (!edge) openScope(null);
+  if (edge) {
+    if (!scopeData().edges.includes(edge)) {
+      const candidates = edge.type === 'part-of' ? [edge.target, edge.source] : [edge.source, edge.target];
+      const endpoint = candidates.find(isComponent);
+      if (endpoint) openScope(endpoint);
+    }
+    if (!scopeData().edges.includes(edge)) throw new Error('Declared edge is not visible in the selected view');
+    selectEdge(edge);
+  }
+  return { snapshotId: model.snapshot?.snapshotId, scope, edgeId };
+}
+
+function renderScenarios() {
+  const nav = get('scenario-nav');
+  if (!model.snapshot?.scenarios.length) return;
+  nav.hidden = false;
+  nav.replaceChildren(html('h2', 'Scenarios'));
+  for (const entry of model.snapshot.scenarios) {
+    nav.append(button(entry.title, async () => {
+      try {
+        scenario = await querySnapshot('get_scenario', { id: entry.id });
+        openScope(scenario.scope);
+        if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
+      } catch {
+        get('graph-status').textContent = 'Could not load the scenario';
+      }
+    }, 'scenario-button'));
+  }
+}
+
+function renderScenario(panel) {
+  if (!scenario) return;
+  const section = detail(panel, 'Declared scenario');
+  section.classList.add('scenario-detail');
+  section.append(html('p', scenario.title), button('Close scenario', () => { scenario = null; renderInspector(); }));
+  const list = html('ol', undefined, 'scenario-steps');
+  for (const step of scenario.steps) {
+    const item = html('li');
+    const control = button(step.title, () => showView({ edgeId: step.edge.id }));
+    if (relation?.id === step.edge.id) control.setAttribute('aria-current', 'step');
+    item.append(control);
+    if (step.condition) item.append(html('p', step.condition));
+    list.append(item);
+  }
+  section.append(list);
+}
+
+function renderChecks(panel) {
+  if (!model.snapshot) return;
+  const section = detail(panel, 'Snapshot checks');
+  if (!checks) {
+    section.append(button('Check catalog', async () => {
+      try {
+        checks = await querySnapshot('run_checks');
+        renderInspector();
+      } catch {
+        section.append(html('p', 'Could not run snapshot checks', 'warning'));
+      }
+    }));
+    return;
+  }
+  section.append(html('p', checks.status === 'unknown' ? 'Unknown: catalog coverage is incomplete' : checks.status === 'fail'
+    ? 'Fail: a declared edge violates a configured rule' : 'Pass: no findings in this snapshot', checks.status === 'pass' ? undefined : 'warning'));
+  const list = html('ul');
+  for (const finding of checks.findings) {
+    const item = html('li');
+    item.append(button(`${finding.target} · ${finding.rule === 'provider-imported' ? 'provider missing' : 'not imported'}`, () => selectNode(finding.target)));
+    list.append(item);
+  }
+  for (const rule of checks.rules) {
+    const item = html('li');
+    if (rule.edge) item.append(button(`${rule.status}: ${rule.id}`, () => showView({ edgeId: rule.edge.id })));
+    else item.textContent = `${rule.status}: ${rule.id}`;
+    item.append(html('p', rule.reason));
+    list.append(item);
+  }
+  if (checks.total > checks.findings.length) list.append(html('li', `${checks.findings.length} of ${checks.total} findings shown`));
+  section.append(list);
+}
+
+function renderBreadcrumbs() {
+  const levels = [];
+  for (let ref = scope; ref && isComponent(ref); ref = nodes.get(ref).parent) levels.unshift(ref);
+  const breadcrumbs = get('breadcrumbs');
+  breadcrumbs.replaceChildren(button('Overview', () => openScope(null)));
+  for (const ref of levels) {
+    breadcrumbs.append(html('span', '/'));
+    if (ref === scope) {
+      const current = html('span', nameOf(ref));
+      current.setAttribute('aria-current', 'page');
+      breadcrumbs.append(current);
+    } else breadcrumbs.append(button(nameOf(ref), () => openScope(ref)));
+  }
+  get('view-title').textContent = scope ? nameOf(scope) : 'System overview';
+  get('view-type').textContent = scope ? 'LLD' : 'HLD';
+}
+
+function detail(parent, title) {
+  const section = html('section', undefined, 'detail-group');
+  section.append(html('h4', title));
+  parent.append(section);
+  return section;
+}
+
+function references(parent, title, refs) {
+  if (!refs.length) return;
+  const list = html('ul');
+  for (const ref of refs) {
+    const item = html('li');
+    item.append(button(nameOf(ref), () => openReference(ref)));
+    list.append(item);
+  }
+  detail(parent, title).append(list);
+}
+
+function renderInspector() {
+  const panel = get('inspector');
+  const heading = html('div', undefined, 'section-heading');
+  heading.append(html('h2', 'Inspector'), html('span', relation ? 'RELATION' : selected ? 'ENTITY' : 'CATALOG', 'badge'));
+  panel.replaceChildren(heading);
+  renderScenario(panel);
+  if (relation) {
+    const api = relation.type.startsWith('via ') ? relation.type.slice(4) : relation.target;
+    panel.append(html('h3', relation.type.startsWith('via ') ? 'API binding' : relation.type));
+    if (relation.type.startsWith('via ')) panel.append(html('p', 'Summary of declared consumer/provider relationships.'));
+    if (relation.description) panel.append(html('p', relation.description));
+    references(panel, 'Endpoints', [relation.source, relation.target]);
+    renderConsumerDetails(panel, relation);
+    if (isMissing(relation.target) && !contracts.has(api)) renderMissingTarget(panel, relation.target);
+    renderContract(panel, contracts.get(api));
+    if (relation.sourceLocation) {
+      const declaration = detail(panel, 'Declaration source');
+      const node = nodes.get(relation.source);
+      if (node?.repository) declaration.append(html('p', `${node.repository} @ ${node.revision}${node.workingTree ? ' (local annotations)' : ''}`, 'ref'));
+      declaration.append(html('p', `${relation.sourceLocation.path}:${relation.sourceLocation.line}`, 'ref'));
+    }
+    if (relation.evidenceIds?.length) {
+      const section = detail(panel, 'Supporting declarations');
+      for (const id of relation.evidenceIds) {
+        const edge = edgesById.get(id);
+        if (edge) section.append(button(`${nameOf(edge.source)} · ${edge.type} · ${nameOf(edge.target)}`, () => showView({ edgeId: id })));
+      }
+    }
+    return;
+  }
+  const node = nodes.get(selected);
+  if (!selected) {
+    panel.append(html('h3', 'Declared architecture'));
+    const connected = contracts.size ? [...contracts.values()].filter(contract => contract.status === 'resolved').length : 0;
+    panel.append(html('p', `${model.roots.length} top-level components · ${connected} resolved API contracts`));
+    if (model.snapshot) panel.append(html('p', `Snapshot ${model.snapshot.snapshotId.slice(0, 12)} · ${model.snapshot.repositories.length} repositories`, 'ref'));
+    references(panel, 'Unresolved references', [...edgesByRef.keys()].filter(isMissing).sort());
+    renderChecks(panel);
+    return;
+  }
+  panel.append(html('h3', nameOf(selected)), html('p', selected, 'ref'));
+  if (!node && !contracts.has(selected)) renderMissingTarget(panel, selected);
+  if (node?.description) panel.append(html('p', node.description));
+  if (isComponent(selected) && scope !== selected) {
+    const ref = selected;
+    panel.append(button('Open component →', () => openScope(ref), 'primary'));
+  }
+  if (node) {
+    references(panel, 'Inside', node.children);
+    const metadata = html('dl');
+    for (const [label, value] of [['Type', node.type ?? node.kind], ['Owner', node.owner], ['Repository', node.repository], ['Revision', node.revision && `${node.revision}${node.workingTree ? ' (local annotations)' : ''}`], ['Source', `${node.source.path}:${node.source.line}`]]) {
+      if (value) metadata.append(html('dt', label), html('dd', value));
+    }
+    detail(panel, 'Declaration').append(metadata);
+  }
+  const incident = (edgesByRef.get(selected) ?? []).filter(edge => edge.type !== 'part-of');
+  for (const edge of incident) {
+    if (edge.target === selected) renderConsumerDetails(panel, edge, true);
+  }
+  if (incident.length) {
+    const list = html('ul');
+    for (const edge of incident) {
+      const other = edge.source === selected ? edge.target : edge.source;
+      const item = html('li');
+      item.append(button(`${edge.type} · ${nameOf(other)}`, () => selectEdge(edge)));
+      list.append(item);
+    }
+    detail(panel, 'Connections').append(list);
+  }
+  renderContract(panel, contracts.get(selected));
+}
+
+function renderMissingTarget(panel, ref) {
+  const label = ref.startsWith('resource:') ? 'Resource' : 'Target';
+  panel.append(html('p', `${label} entry not imported into this snapshot. This does not indicate a runtime failure.`, 'warning'));
+}
+
+function renderConsumerDetails(panel, edge, showCaller = false) {
+  const details = edge.consumerDetails;
+  if (!details) return;
+  const section = detail(panel, 'Known from consumer code');
+  if (showCaller) section.append(html('p', `${nameOf(edge.source)} · ${edge.type}`));
+  const metadata = html('dl');
+  for (const [label, value] of [['Operation', details.operation], ['Input', details.input], ['Returns', details.output],
+    ['Condition', details.condition], ['Fallback', details.fallback]]) {
+    if (value) metadata.append(html('dt', label), html('dd', value));
+  }
+  section.append(metadata);
+  if (details.example) {
+    const example = html('details', undefined, 'definition');
+    example.append(html('summary', 'Synthetic response excerpt'), html('pre', details.example, 'response-excerpt'));
+    section.append(example);
+  }
+  const sources = html('ul');
+  for (const source of details.sources) {
+    const item = html('li');
+    const link = html('a', source.label, 'text-button');
+    const path = source.path.split('/').map(encodeURIComponent).join('/');
+    link.href = `https://github.com/${source.repository}/blob/${source.revision}/${path}#L${source.line}`;
+    link.title = `${source.repository} · ${source.path}:${source.line}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    item.append(link);
+    sources.append(item);
+  }
+  detail(section, 'Source references').append(sources);
+  const contract = contracts.get(edge.target);
+  if (isMissing(edge.target) || contract && contract.status !== 'resolved') {
+    detail(section, 'What is missing').append(html('p', details.missing));
+  }
+}
+
+function renderContract(panel, contract) {
+  if (!contract) return;
+  const body = detail(panel, 'Contract');
+  body.append(html('p', contract.api, 'ref'));
+  if (contract.status !== 'resolved') body.append(html('p', contract.status === 'missing-api'
+    ? 'API entry not imported into this snapshot. This does not indicate a runtime failure.'
+    : 'API entry imported, but its provider is not in this snapshot.', 'warning'));
+  references(body, 'Providers', contract.providers);
+  references(body, 'Consumers', contract.consumers);
+  const definition = nodes.get(contract.api)?.definition;
+  if (definition) {
+    const disclosure = html('details', undefined, 'definition');
+    disclosure.append(html('summary', 'API definition'), html('pre', definition));
+    body.append(disclosure);
+  }
+}
+
+function activate(element, select, open) {
+  element.addEventListener('click', select);
+  if (open) element.addEventListener('dblclick', open);
+  element.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (event.key === 'Enter' && open) open();
+    else select();
+  });
+}
+
+function wrapName(name) {
+  if (name.length < 22) return [name];
+  const breakAt = Math.max(name.lastIndexOf('-', 20), name.lastIndexOf(' ', 20));
+  const first = breakAt > 7 ? breakAt + 1 : 20;
+  const rest = name.slice(first).trim();
+  return [name.slice(0, first).trim(), rest.length > 21 ? `${rest.slice(0, 20)}…` : rest];
+}
+
+function drawNode(ref, position) {
+  const node = nodes.get(ref);
+  const name = nameOf(ref);
+  const group = shape('g', {
+    class: `graph-node${scope === ref ? ' is-scope' : ''}${node ? '' : ' is-unresolved'}`,
+    transform: `translate(${position.x},${position.y})`, tabindex: 0, role: 'button', 'aria-label': `${name}${node ? '' : ' (unresolved)'}`,
+    'data-tone': nodeTone(ref),
+  });
+  group.append(shape('title', {}, `${ref}${node ? '' : ' (unresolved)'}`));
+  group.append(shape('rect', { class: 'node-body', width: nodeWidth, height: nodeHeight, rx: 7 }));
+  group.append(shape('rect', { class: 'node-mark', x: 12, y: 11, width: 9, height: 9, rx: 2 }));
+  const kind = node ? node.type ?? node.kind : `${ref.split(':')[0]} · unresolved`;
+  group.append(shape('text', { class: 'node-kind', x: 27, y: 19 }, kind.length > 24 ? `${kind.slice(0, 23)}…` : kind));
+  const [first, second] = wrapName(name);
+  group.append(shape('text', { class: 'node-name', x: 12, y: second ? 40 : 48 }, first));
+  if (second) group.append(shape('text', { class: 'node-name', x: 12, y: 57 }, second));
+  if (node?.children.length) {
+    group.append(shape('rect', { class: 'node-count-bg', x: 151, y: 8, width: 23, height: 15, rx: 3 }));
+    group.append(shape('text', { class: 'node-count', x: 162, y: 19, 'text-anchor': 'middle' }, node.children.length));
+  }
+  activate(group, () => selectNode(ref), isComponent(ref) && ref !== scope ? () => openScope(ref) : undefined);
+  shapes.set(ref, group);
+  return group;
+}
+
+function drawEdge(edge, index) {
+  const geometry = routeEdge(layout, edge, mobile.matches, index);
+  const missing = isMissing(edge.source) || isMissing(edge.target);
+  const tone = edgeTone(edge);
+  const title = edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type;
+  const display = mobile.matches && edge.type.startsWith('via ') ? 'API' : title.length > 24 ? `${title.slice(0, 23)}…` : title;
+  const width = display.length * 5.6 + 13;
+  const group = shape('g', { class: `graph-edge${missing ? ' is-unresolved' : ''}`, role: 'button', tabindex: 0,
+    'aria-label': `${nameOf(edge.source)} ${title} ${nameOf(edge.target)}`, 'data-tone': tone });
+  group.append(shape('title', {}, edge.description ?? `${edge.source} ${edge.type} ${edge.target}`));
+  group.append(shape('path', { class: 'edge-hit', d: geometry.path }));
+  group.append(shape('path', { class: 'edge-path', d: geometry.path, 'marker-end': `url(#arrow-${missing ? 'amber' : tone})` }));
+  group.append(shape('rect', { class: 'edge-pill', x: geometry.x - width / 2, y: geometry.y - 11, width, height: 17, rx: 4 }));
+  group.append(shape('text', { class: 'edge-label', x: geometry.x, y: geometry.y + 1, 'text-anchor': 'middle' }, display));
+  activate(group, () => selectEdge(edge));
+  shapes.set(edge, group);
+  return group;
+}
+
+function renderGraph() {
+  const { members, edges } = scopeData();
+  layout = layoutGraph(members, edges, mobile.matches, scope);
+  shapes.clear();
+  const defs = shape('defs', {});
+  for (const [tone, color] of Object.entries({ blue: '#466aa5', teal: '#537e75', muted: '#74898a', amber: '#9b6a32' })) {
+    const marker = shape('marker', { id: `arrow-${tone}`, viewBox: '0 0 9 9', refX: 8, refY: 4.5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
+    marker.append(shape('path', { d: 'M0 0L9 4.5L0 9z', fill: color }));
+    defs.append(marker);
+  }
+  svg.replaceChildren(defs, ...edges.map(drawEdge), ...members.map(ref => drawNode(ref, layout.positions.get(ref))));
+  get('graph-status').textContent = members.length ? '' : 'No components in this catalog';
+  const legend = get('legend');
+  legend.replaceChildren();
+  for (const [label, tone, show] of [
+    [scope ? 'API connection' : 'API binding', 'blue', edges.some(edge => edgeTone(edge) === 'blue')],
+    ['Declared relation', 'teal', edges.some(edge => edgeTone(edge) === 'teal')],
+    ['Containment / dependency', 'muted', edges.some(edge => edgeTone(edge) === 'muted')],
+    ['Unresolved', 'amber', members.some(isMissing)],
+  ]) {
+    if (!show) continue;
+    const item = html('span', label);
+    const sample = html('i');
+    sample.dataset.tone = tone;
+    item.prepend(sample);
+    legend.append(item);
+  }
+  fit();
+  updateSelection();
+}
+
+function updateSelection() {
+  for (const [key, element] of shapes) element.setAttribute('aria-pressed', String(key === selected || key === relation));
+}
+
+function applyCamera() {
+  svg.setAttribute('viewBox', `${camera.x} ${camera.y} ${camera.width} ${camera.height}`);
+  get('scale').textContent = `${Math.round(layout.width * 100 / camera.width)}%`;
+}
+
+function fit() {
+  if (!layout) return;
+  camera = { x: 0, y: 0, width: layout.width, height: layout.height };
+  applyCamera();
+}
+
+function zoom(factor, point) {
+  if (!camera) return;
+  const width = camera.width * factor;
+  if (width < layout.width / 3.5 || width > layout.width * 2.5) return;
+  const center = point ?? { x: camera.x + camera.width / 2, y: camera.y + camera.height / 2 };
+  camera = { x: center.x + (camera.x - center.x) * factor, y: center.y + (camera.y - center.y) * factor, width, height: camera.height * factor };
+  applyCamera();
+}
+
+function graphPoint(event) {
+  return new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+}
+
+function render() {
+  renderNavigator();
+  renderBreadcrumbs();
+  renderGraph();
+  renderInspector();
+}
+
+get('search').addEventListener('input', () => { if (model) renderNavigator(); });
+get('fit').addEventListener('click', fit);
+get('zoom-in').addEventListener('click', () => zoom(0.8));
+get('zoom-out').addEventListener('click', () => zoom(1.25));
+svg.addEventListener('wheel', event => {
+  if (!camera || (mobile.matches && !event.ctrlKey)) return;
+  event.preventDefault();
+  zoom(event.deltaY > 0 ? 1.13 : 0.885, graphPoint(event));
+}, { passive: false });
+svg.addEventListener('pointerdown', event => {
+  if (!camera || event.target !== svg || event.button !== 0) return;
+  drag = { id: event.pointerId, point: graphPoint(event) };
+  svg.setPointerCapture(event.pointerId);
+  svg.classList.add('is-panning');
+});
+svg.addEventListener('pointermove', event => {
+  if (drag?.id !== event.pointerId) return;
+  const point = graphPoint(event);
+  camera.x += drag.point.x - point.x;
+  camera.y += drag.point.y - point.y;
+  applyCamera();
+});
+svg.addEventListener('lostpointercapture', () => { drag = null; svg.classList.remove('is-panning'); });
+mobile.addEventListener('change', () => { if (model) renderGraph(); });
+addEventListener('popstate', () => { if (model) currentLocation(); });
+addEventListener('hashchange', () => { if (model) currentLocation(); });
+
+try {
+  const response = await fetch('/api/catalog');
+  if (!response.ok) throw new Error('Catalog unavailable');
+  model = await response.json();
+  nodes = new Map(model.nodes.map(node => [node.ref, node]));
+  contracts = new Map(model.contracts.map(contract => [contract.api, contract]));
+  edgesById = new Map(model.edges.map(edge => [edge.id, edge]));
+  edgesByRef = new Map();
+  for (const edge of model.edges) {
+    for (const ref of new Set([edge.source, edge.target])) {
+      const related = edgesByRef.get(ref) ?? [];
+      related.push(edge);
+      edgesByRef.set(ref, related);
+    }
+  }
+  get('root-count').textContent = model.roots.length;
+  get('catalog-count').textContent = `${model.nodes.length} entities`;
+  renderScenarios();
+  currentLocation();
+  if (model.tools) {
+    const available = await registerTools(document.modelContext ?? navigator.modelContext, model.tools, querySnapshot, showView);
+    get('catalog-count').textContent += available ? ' · WebMCP ready' : ' · WebMCP unavailable';
+  }
+} catch {
+  get('graph-status').textContent = 'Could not load the catalog';
+}

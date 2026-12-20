@@ -63,6 +63,37 @@ test('check returns 1 on a missing catalog and does not create it', async contex
   await assert.rejects(readFile(join(root, config.output)), { code: 'ENOENT' });
 });
 
+test('extract embeds a local API definition and check detects changes to it', async context => {
+  const root = await repository(context);
+  const contract = 'type Query { basket: String }\n';
+  await writeFile(join(root, 'src/basket.graphql'), contract);
+  await writeFile(join(root, 'arch.config.yaml'), stringify({ ...config, entities: [{
+    apiVersion: 'backstage.io/v1alpha1', kind: 'API', metadata: { name: 'basket-api', description: 'Basket contract' },
+    spec: { owner: 'group:default/cart-team', lifecycle: 'production', type: 'graphql', definitionFile: 'src/basket.graphql' },
+  }] }));
+  const result = await invoke(['extract', '--root', root]);
+  assert.equal(result.code, 0, result.stderr);
+  const catalog = await parseCatalogYaml(await readFile(join(root, config.output), 'utf8'));
+  const api = catalog.find(entity => entity.kind === 'API');
+  assert.equal(api.spec.definition, contract);
+  assert.equal(api.spec.definitionFile, undefined);
+  assert.equal((await invoke(['check', '--root', root])).code, 0);
+  await writeFile(join(root, 'src/basket.graphql'), 'type Query { basket: Int }\n');
+  assert.equal((await invoke(['check', '--root', root])).code, 1);
+});
+
+test('extract rejects a definitionFile that escapes the repository', async context => {
+  const root = await repository(context);
+  await writeFile(join(root, 'arch.config.yaml'), stringify({ ...config, entities: [{
+    apiVersion: 'backstage.io/v1alpha1', kind: 'API', metadata: { name: 'basket-api', description: 'Basket contract' },
+    spec: { owner: 'group:default/cart-team', lifecycle: 'production', type: 'graphql', definitionFile: '../basket.graphql' },
+  }] }));
+  const result = await invoke(['extract', '--root', root]);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /repository-relative contract file/);
+  await assert.rejects(readFile(join(root, config.output), 'utf8'), { code: 'ENOENT' });
+});
+
 test('check returns 1 for stale source but never rewrites output', async context => {
   const root = await repository(context);
   await invoke(['extract', '--root', root]);
@@ -359,6 +390,26 @@ test('graph emits typed Mermaid relations from a real YAML catalog', async conte
   assert.equal(result.stdout.includes('undefined'), false);
 });
 
+test('graph links a component to its system without repeating membership for its children', async context => {
+  const root = await repository(context);
+  await writeFile(join(root, 'arch.config.yaml'), stringify({ ...config, entities: [{
+    apiVersion: 'backstage.io/v1alpha1', kind: 'System',
+    metadata: { name: 'platform', namespace: 'commerce', description: 'Commerce platform' },
+    spec: { owner: 'group:default/cart-team' },
+  }] }));
+  await writeFile(join(root, 'src/adapter.ts'), '// @arch component adapter module -- Basket adapter\n// @arch partOf basket');
+  const extracted = await invoke(['extract', '--root', root]);
+  assert.equal(extracted.code, 0, extracted.stderr);
+  const result = await invoke(['graph', config.output, '--root', root]);
+  assert.equal(result.code, 0, result.stderr);
+  const basket = result.stdout.match(/(node\d+)\["basket \(module\)"\]/)?.[1];
+  const platform = result.stdout.match(/(node\d+)\["platform \(system\)"\]/)?.[1];
+  assert.ok(basket && platform);
+  assert.deepEqual(result.stdout.split('\n').filter(line => line.includes('in-system')), [
+    `  ${basket} -.->|"in-system"| ${platform}`,
+  ]);
+});
+
 test('graph preserves unresolved targets visibly', async context => {
   const root = await repository(context);
   await writeFile(join(root, 'frontend.yaml'), await encodeCatalogYaml(commerce.repositories[0].entities));
@@ -391,4 +442,37 @@ test('graph escapes Mermaid syntax in custom type labels', async () => {
 test('graph output is independent of catalog input order', async () => {
   const input = commerce.repositories.map(repository => repository.entities);
   assert.equal(await catalogToMermaid(input), await catalogToMermaid([...input].reverse()));
+});
+
+test('explore keeps grandchildren out of the first drill-down and links back to parents', async context => {
+  const root = await repository(context);
+  await writeFile(join(root, 'src/basket.ts'), `${source} -- Read the stored basket when needed`);
+  await writeFile(join(root, 'src/adapter.ts'), '// @arch component adapter module -- Basket adapter\n// @arch partOf basket');
+  await writeFile(join(root, 'src/cache.ts'), '// @arch component cache module -- Snapshot cache\n// @arch partOf adapter');
+  const result = await invoke(['extract', '--root', root]);
+  assert.equal(result.code, 0, result.stderr);
+  const explored = await invoke(['explore', config.output, '--root', root]);
+  assert.equal(explored.code, 0, explored.stderr);
+  const [overview, adapter, basket, cache] = explored.stdout.split(/^## Component \d+$/mu);
+  assert.match(overview, /\[component:storefront\/basket\]\(#component-2\)/);
+  assert.doesNotMatch(overview, /adapter|cache/);
+  assert.match(basket, /\[component:storefront\/adapter\]\(#component-1\)/);
+  assert.doesNotMatch(basket, /cache/);
+  assert.match(adapter, /\[component:storefront\/cache\]\(#component-3\)/);
+  assert.match(cache, /Parent: \[component:storefront\/adapter\]\(#component-1\)/);
+  assert.match(basket, /api:cart\/cart-api \(unresolved\)/);
+  assert.match(basket, /api:cart\/cart-api \(unresolved\): Read the stored basket when needed/);
+});
+
+test('explore summarizes resolved contracts without describing root components as direct callers', async context => {
+  const root = await repository(context);
+  const catalog = commerce.repositories.flatMap(repository => repository.entities);
+  await writeFile(join(root, 'combined.yaml'), await encodeCatalogYaml(catalog));
+  const explored = await invoke(['explore', 'combined.yaml', '--root', root]);
+  assert.equal(explored.code, 0, explored.stderr);
+  const [overview] = explored.stdout.split(/^## Component \d+$/mu);
+  assert.match(overview, /via api:cart\/cart-api/);
+  assert.match(overview, /not direct calls/);
+  assert.doesNotMatch(overview, /\|"calls"\|/);
+  assert.match(explored.stdout, /providers: \[component:cart\/cart-service\]\(#component-\d+\)/);
 });

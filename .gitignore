@@ -3,6 +3,7 @@ coverage/
 dist/
 *.tgz
 .demo/
+.local/
 .cache/
 artifacts/
 *.tsbuildinfo

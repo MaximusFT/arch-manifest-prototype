@@ -22,6 +22,7 @@
   },
   "files": [
     "dist",
+    "viewer",
     "catalog.schema.json",
     "config.schema.json",
     "evidence.schema.json",

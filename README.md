@@ -9,7 +9,7 @@ It provides:
 - `@arch` annotations for JavaScript and TypeScript, with a configuration-only option for other languages.
 - A deterministic `arch.catalog.yaml` that can be committed and checked in CI.
 - Typed relationships such as calls, reads, writes, shared state and runtime composition.
-- Multi-repository merging, architecture diffs and Mermaid export.
+- Multi-repository merging, architecture diffs, Mermaid export, and a local browser viewer.
 - A standalone CLI, typed library API, examples and a reusable agent skill.
 
 The current package is distributed as a local tarball; it is not published to npm. Its technical package name is `arch-manifest-prototype`, and its executable is `arch`.
@@ -25,6 +25,14 @@ npm run demo
 ```
 
 The demo creates a fresh `.demo/commerce-*` directory with three extracted catalogs, `combined.yaml`, `architecture.mmd`, and `arch.drift.json`. The report compares the combined catalog with the bundled synthetic evidence.
+
+Open its combined catalog in the browser:
+
+```sh
+npm run --silent arch -- view combined.yaml --root .demo/commerce-EXAMPLE --port 4173
+```
+
+Use the directory printed by the demo. `view` binds only to `127.0.0.1` and prints the URL. It accepts one merged catalog or several repository catalogs. It does not install browser dependencies, require an account, or send catalog data to an external service.
 
 ### Use in Your Repository
 
@@ -169,7 +177,7 @@ Provider-side TypeScript annotation:
 
 The consumer never points at the service directly; both sides point at the API entity. Merge joins them through it.
 
-The provider config must include a native API entity with `type`, `lifecycle`, `owner`, and an actual, nonempty `definition`. v0.1 config uses inline definitions; local spec-file loading can be added later. Consumer repositories only reference APIs; unavailable providers remain unresolved. Backstage's entity validator checks the definition field, not whether its OpenAPI/GraphQL contents are semantically correct.
+The provider config must include a native API entity with `type`, `lifecycle`, `owner`, and an actual, nonempty `definition`. In `arch extract` and `arch check`, set `spec.definitionFile` instead of `spec.definition` to embed a repository-relative `.graphql`, `.gql`, `.yaml`, `.yml`, or `.json` file. Paths that escape the repository, traverse a symlink, or reference the config or output are refused. The generated catalog contains only the embedded definition. Consumer repositories only reference APIs; unavailable providers remain unresolved. Backstage's entity validator checks the definition field, not whether its OpenAPI/GraphQL contents are semantically correct.
 
 ## Repository Configuration
 
@@ -338,11 +346,15 @@ npm run --silent arch -- drift storefront.yaml cart.yaml --evidence arch.evidenc
 npm run --silent arch -- merge first.yaml second.yaml --root /path/to/catalogs
 npm run --silent arch -- merge first.yaml second.yaml --root /path/to/catalogs --output combined.yaml
 npm run --silent arch -- graph combined.yaml --root /path/to/catalogs
+npm run --silent arch -- explore combined.yaml --root /path/to/catalogs > architecture.md
 ```
 
 - `extract` reads source annotations and writes the config's output (default example: `arch.catalog.yaml`). It does not execute the repository's build, scripts or imports.
 - `init` creates a validated config from explicit names/owner values. It does not guess modules, modify code or overwrite any existing config. The default lifecycle is experimental; change it to the repository's actual lifecycle when appropriate.
-- `graph` writes a Mermaid flowchart of the declared model. Typed edges and unresolved targets remain explicit. It is an export format, not an interactive HLD/LLD viewer or evidence of runtime behavior.
+- `graph` writes a Mermaid flowchart of the declared model. Typed edges and unresolved targets remain explicit. Dashed `in-system` links show component membership without repeating it for children in the same system. It is an export format, not an interactive HLD/LLD viewer or evidence of runtime behavior.
+- `explore` writes a Markdown report with a top-level map and linked component views. Overview arrows labeled `via` summarize resolved API bindings across components; they never assert a direct call by a parent. Each component view shows its immediate `subcomponentOf` children, declared connections, API bindings, and the declaring source. Open the report in a Markdown preview with Mermaid support. Library consumers can generate the same report with `catalogToMarkdown(catalogs)`.
+- `view` serves a read-only visual workspace for the same model. Select a node or relation to inspect its declaration or contract. Open a component to see its immediate children; navigate back through breadcrumbs or browser history. Search includes nested components. The URL fragment preserves the current level and selected node. Zoom, pan and fit only affect the view, not the catalog.
+- `view --snapshot snapshot.json`, `query`, and `mcp` read the same verified snapshot. `mcp` serves read-only tools over stdio; use the `arch` executable directly so npm does not write banners to its protocol stream.
 - `check` regenerates in memory and compares exact canonical YAML bytes. It returns 1 for missing/stale output and does not repair or mutate it. This is declaration freshness, not proof that declarations match runtime behavior.
 - `diff` reads two generated-profile catalogs and writes a structured JSON change report, including source-only entity changes.
 - `drift` compares one or more catalogs with an evidence JSON file (up to 16 MiB) and writes a JSON report to stdout. Exit 0 means the analysis completed, including reports with findings. Invalid inputs return 2.
@@ -353,7 +365,7 @@ YAML config must contain exactly one document. Catalogs are streams of native Ba
 
 ### Library API
 
-The extraction API accepts parsed configuration objects (matching `config.schema.json`), not YAML strings. It does not write a manifest:
+The extraction API accepts parsed configuration objects (matching `config.schema.json`), not YAML strings. It does not write a manifest. To resolve `definitionFile` through the library, pass a trusted reader to `parseConfigYaml` or `validateConfig` before extraction; extraction never opens a definition path on its own.
 
 ```js
 import { extractCatalog } from './src/extract.ts';
@@ -380,6 +392,23 @@ const entities = await extractCatalog([
 
 `extractRepository(root, config, configPath?)` reads selected real files and records the actual config path. `diffCatalogs(before, after)` compares entity arrays; an empty array represents an absent baseline. `encodeCatalogYaml(entities)` serializes the generated Backstage stream; `parseConfigYaml` and `parseCatalogYaml` load YAML safely into validated objects. `writeGeneratedCatalog` performs guarded atomic writes, while the CLI controls the command workflow.
 
+### Snapshot Analysis
+
+A snapshot is a JSON sidecar next to its inputs. Each `inputs` record has `file` (relative YAML path), `repository` (stable label), `revision` (full Git commit SHA), `workingTree` (whether there are local annotations), and `sha256` (digest of the exact YAML bytes). Set `version` to `0.1`. `scenarios` optionally contain `id`, `title`, `scope` (component ref), and ordered `steps`. Each step has a `title`, optional `condition`, and `edge` with the declared `source`, `type`, and `target`. A scenario is documentation, not an execution trace.
+
+Optional `rules` contain `id`, `reason`, and `forbid` with the same edge fields. A matching declaration fails the rule; a missing endpoint is unknown when no matching declaration exists. A pass only describes the supplied snapshot. Structural checks independently report unresolved targets and missing providers as unknown, not as security findings.
+
+Optional `edgeDetails` attach consumer-side evidence to an existing `edge` by `source`, `type`, and `target`. Each entry has `operation`, `input`, `output`, `missing`, and `sources` (GitHub `repository` as `owner/name`, pinned `revision`, relative `path`, one-based `line`, and `label`). `condition`, `fallback`, and a synthetic `example` excerpt are optional. The viewer and snapshot queries show the same details. They are not provider schemas, table schemas, or observed responses and do not change whether a target or provider is imported.
+
+```sh
+arch view --snapshot snapshot.json
+arch query --snapshot snapshot.json --tool run_checks
+arch query --snapshot snapshot.json --tool get_scenario --args '{"id":"basket-lookup"}'
+arch mcp --snapshot snapshot.json
+```
+
+The MCP client supplies the snapshot path at process launch. It can call `get_snapshot`, `search_components`, `inspect_component`, `get_scenario`, `trace_path`, and `run_checks`. Query limits apply across CLI, browser and MCP. `trace_path` uses declared relations and resolved API bindings only; it does not follow containment or prove a path was executed. `arch view --snapshot snapshot.json --webmcp` opts in to registering these queries and `show_view` with a supported browser. `show_view` only changes the active canvas selection. Normal browser navigation does not require WebMCP.
+
 ### Runtime Evidence Contract
 
 The [v0.1 JSON schema](./evidence.schema.json) describes a separate evidence document for one execution of one application version. See the [synthetic commerce fixture](./examples/commerce/arch.evidence.json) for a complete example.
@@ -394,8 +423,8 @@ The [v0.1 JSON schema](./evidence.schema.json) describes a separate evidence doc
 
 - Declarations describe intended relationships, not observed runtime behavior. `check` detects stale generated output; it cannot prove that annotations still match the application's behavior.
 - Source-comment extraction supports TS, TSX, JS, JSX, MTS, CTS, MJS and CJS. Other languages use native entities in configuration. Unmarked code is not analyzed for architectural dependencies.
-- Logical containment, runtime composition, API consumption and data access are distinct. A consumer may build its own overview or drill-down UI from these entities; no interactive viewer is included.
-- Catalogs can reveal internal topology. Keep private catalogs private, avoid credentials and sensitive descriptions, and treat imported text as untrusted data in agent workflows.
+- Logical containment, runtime composition, API consumption and data access are distinct. The local viewer projects these declarations; it is not a shared editing or publication tool.
+- Catalogs can reveal internal topology. Keep private catalogs, snapshots, source references, and screenshots outside this toolkit repository. Only synthetic examples belong in its source or distribution. Use the ignored `.local/` directory only for disposable local artifacts, and treat imported text as untrusted data in agent workflows.
 - Missing repositories remain explicit unresolved references. Multiple providers are retained; conflicting entity ownership is rejected rather than silently overwritten.
 - No repository synchronization, automatic PR comments, runtime tracing, static architecture inference, API-version compatibility checks or configurable business-architecture policy engine is included.
 - YAML input/output is limited to 16 MiB. Source scans are limited to 10000 files and 2 MiB per file. Selected symlinks and paths outside the root are rejected, but this is not a complete sandbox for a concurrently hostile filesystem.
@@ -405,6 +434,7 @@ The [v0.1 JSON schema](./evidence.schema.json) describes a separate evidence doc
 | Path | Purpose |
 |---|---|
 | `src/` | Extractor, validation, merge/diff, YAML handling and CLI |
+| `viewer/` | Local browser workspace; served by `arch view` |
 | `catalog.schema.json` | Generated Backstage catalog profile |
 | `config.schema.json` | Repository configuration schema |
 | `examples/commerce/` | Three-repository declaration example |
