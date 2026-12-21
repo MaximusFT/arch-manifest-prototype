@@ -1,0 +1,143 @@
+# Synthetic repository: integration workers
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: integration-worker, namespace: demo, description: Synchronizes CRM data and handles purchase events }
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:demo/integrations
+  system: system:demo/cedar-crm
+  architecture: { version: '0.1', provenance: declared, source: { path: integrations.yaml, line: 4 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: account-sync, namespace: demo, description: Copies selected customer summaries to an external CRM }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/integrations
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/integration-worker
+  consumesApis: ['api:demo/customer-api', 'api:demo/external-crm-api']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: integrations.yaml, line: 14 }
+    interactions:
+      - { type: calls, target: 'api:demo/customer-api', provenance: declared, description: Retrieve a customer summary for export }
+      - type: calls
+        target: api:demo/external-crm-api
+        provenance: declared
+        operations:
+          - name: UpsertAccount
+            request: { type: AccountSummary, format: JSON, selectedFields: [customerId, tier] }
+            response: { type: AccountSyncResult, format: JSON, usedFields: [externalAccountId] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: purchase-analytics, namespace: demo, description: Send purchase counts and totals to an external reporting service }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/integrations
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/integration-worker
+  consumesApis: ['api:demo/purchase-events', 'api:demo/reporting-api']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: integrations.yaml, line: 38 }
+    interactions:
+      - { type: subscribes, target: 'api:demo/purchase-events', provenance: declared }
+      - { type: calls, target: 'api:demo/reporting-api', provenance: declared, description: Send aggregates; reporting provider is intentionally outside this catalog }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: order-notifier, namespace: demo, description: Send order confirmations after a purchase event }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/integrations
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/integration-worker
+  consumesApis: ['api:demo/purchase-events', 'api:demo/sms-api']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: integrations.yaml, line: 56 }
+    interactions:
+      - { type: subscribes, target: 'api:demo/purchase-events', provenance: declared }
+      - { type: calls, target: 'api:demo/sms-api', provenance: declared, description: Send an order confirmation when notifications are enabled }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: external-crm, namespace: demo, description: Fictional Salesforce-style external account system }
+spec:
+  type: external-service
+  lifecycle: experimental
+  owner: group:demo/external
+  system: system:demo/cedar-crm
+  providesApis: ['api:demo/external-crm-api']
+  dependsOn: ['resource:demo/external-account-store']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    external: true
+    source: { path: integrations.yaml, line: 74 }
+    interactions:
+      - { type: writes, target: 'resource:demo/external-account-store', provenance: declared, dataCategories: [Account identifier, Loyalty tier] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata: { name: external-crm-api, namespace: demo, description: Synthetic external account sync contract }
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: group:demo/external
+  system: system:demo/cedar-crm
+  definition: |
+    openapi: 3.0.3
+    info: {title: External Accounts, version: '1.0'}
+    paths:
+      /accounts:
+        put:
+          operationId: UpsertAccount
+          responses: {'200': {description: Account accepted}}
+  architecture: { version: '0.1', provenance: declared, external: true, source: { path: integrations.yaml, line: 92 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: external-account-store, namespace: demo, description: External account storage; retention and access not supplied }
+spec:
+  type: external-store
+  owner: group:demo/external
+  system: system:demo/cedar-crm
+  architecture: { version: '0.1', provenance: declared, external: true, source: { path: integrations.yaml, line: 110 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: sms-relay, namespace: demo, description: Fictional external SMS delivery service }
+spec:
+  type: external-service
+  lifecycle: experimental
+  owner: group:demo/external
+  system: system:demo/cedar-crm
+  providesApis: ['api:demo/sms-api']
+  architecture: { version: '0.1', provenance: declared, external: true, source: { path: integrations.yaml, line: 119 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata: { name: sms-api, namespace: demo, description: Synthetic SMS delivery contract }
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: group:demo/external
+  system: system:demo/cedar-crm
+  definition: |
+    openapi: 3.0.3
+    info: {title: Text Relay, version: '1.0'}
+    paths:
+      /messages:
+        post:
+          responses: {'202': {description: Accepted for delivery}}
+  architecture: { version: '0.1', provenance: declared, external: true, source: { path: integrations.yaml, line: 130 } }

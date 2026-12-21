@@ -1,0 +1,86 @@
+# Synthetic repository: workspace
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata: { name: cedar-crm, namespace: demo, description: Synthetic customer and order management platform }
+spec:
+  owner: group:demo/workspace
+  architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 4 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: agent-console, namespace: demo, description: CRM workspace for customers and purchases }
+spec:
+  type: website
+  lifecycle: experimental
+  owner: group:demo/workspace
+  system: system:demo/cedar-crm
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 11 }
+    interactions:
+      - { type: hosts, target: 'component:demo/customer-desk', provenance: declared, description: Load the customer workspace in the shell }
+      - { type: hosts, target: 'component:demo/order-desk', provenance: declared, description: Load the order workspace in the shell }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: customer-desk, namespace: demo, description: Search for customers and open a customer profile }
+spec:
+  type: microfrontend
+  lifecycle: experimental
+  owner: group:demo/workspace
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/agent-console
+  consumesApis: ['api:demo/customer-api']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 27 }
+    interactions:
+      - type: calls
+        target: api:demo/customer-api
+        provenance: declared
+        operations:
+          - name: GetCustomer
+            request: { type: CustomerLookup, format: JSON, selectedFields: [customerId] }
+            response:
+              type: CustomerSummary
+              format: JSON
+              schemaFields: [customerId, displayName, tier, currency, status]
+              selectedFields: [customerId, displayName, tier]
+              usedFields: [displayName, tier]
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: order-desk, namespace: demo, description: Search past purchases and place orders }
+spec:
+  type: microfrontend
+  lifecycle: experimental
+  owner: group:demo/workspace
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/agent-console
+  architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 55 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: purchase-history, namespace: demo, description: Display purchase history for a selected customer }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/workspace
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/order-desk
+  consumesApis: ['api:demo/order-api', 'api:demo/customer-api']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 66 }
+    interactions:
+      - { type: calls, target: 'api:demo/customer-api', provenance: declared, description: Resolve the customer for the purchase view }
+      - type: calls
+        target: api:demo/order-api
+        provenance: declared
+        operations:
+          - name: ListPurchases
+            request: { type: PurchaseFilter, format: JSON, selectedFields: [customerId] }
+            response: { type: PurchaseList, format: JSON, selectedFields: [orderId, total, status], usedFields: [orderId, total] }

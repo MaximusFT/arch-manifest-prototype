@@ -74,6 +74,60 @@ test('hosts is runtime composition, not an implicit dependency or parent', async
   assert.equal(result.entities[0].spec.subcomponentOf, undefined);
 });
 
+test('retains declared storage categories without inferring them for other relationships', async () => {
+  const target = 'resource:cart/cart-db';
+  const categories = ['Product preferences'];
+  const caller = withInteractions([
+    interaction('reads', target, { dataCategories: categories }), interaction('writes', target),
+  ], { dependsOn: [target] });
+  const model = await mergeCatalogs([[caller]]);
+  assert.deepEqual(model.edges.find(edge => edge.type === 'reads').dataCategories, categories);
+  assert.equal(model.edges.find(edge => edge.type === 'writes').dataCategories, undefined);
+  caller.spec.architecture.interactions[0].type = 'depends-on';
+  await assert.rejects(validateCatalog([caller]), /Invalid catalog/);
+});
+
+test('retains resource policy without turning allow or deny declarations into graph edges', async () => {
+  const resource = component('archive');
+  resource.kind = 'Resource';
+  resource.spec.type = 'database';
+  const policy = {
+    access: [{ principal: 'group:default/auditors', action: 'read', effect: 'allow', condition: 'Approved cases only' },
+      { principal: 'component:storefront/importer', action: 'write', effect: 'deny' }],
+    retention: { mechanism: 'TTL', scope: 'Archive entries' },
+  };
+  resource.spec.architecture.storagePolicy = policy;
+  const model = await mergeCatalogs([[resource]]);
+  assert.deepEqual(model.entities[0].spec.architecture.storagePolicy, policy);
+  assert.deepEqual(model.edges, []);
+  assert.deepEqual(model.unresolved, []);
+  assert.equal(model.entities[0].spec.architecture.storagePolicy.retention.durationDays, undefined);
+  const invalidDuration = structuredClone(resource);
+  invalidDuration.spec.architecture.storagePolicy.retention.durationDays = 0;
+  await assert.rejects(validateCatalog([invalidDuration]), /Invalid catalog/);
+  resource.kind = 'Component';
+  await assert.rejects(validateCatalog([resource]), /Invalid catalog/);
+});
+
+test('declares several request and response pairs on one call without adding reverse dependencies', async () => {
+  const target = 'api:cart/cart-api';
+  const operations = [
+    { name: 'GetBasket', request: { type: 'BasketInput', format: 'JSON' },
+      response: { type: 'Basket', schemaFields: ['id', 'items', 'status'], selectedFields: ['id', 'items'], usedFields: ['id'] } },
+    { name: 'GetBasketStatus', response: { type: 'Status' } },
+  ];
+  const caller = withInteractions([interaction('calls', target, { operations })], { consumesApis: [target] });
+  const model = await mergeCatalogs([[caller, apiEntity()]]);
+  assert.equal(model.edges.length, 1);
+  assert.equal(model.edges[0].target, target);
+  assert.deepEqual(model.edges[0].operations, operations);
+  assert.equal(model.edges[0].operations[1].request, undefined);
+  caller.spec.architecture.interactions[0].operations.push(operations[0]);
+  await assert.rejects(mergeCatalogs([[caller, apiEntity()]]), /Duplicate operation name/);
+  const reads = withInteractions([interaction('reads', 'resource:cart/cart-db', { operations })], { dependsOn: ['resource:cart/cart-db'] });
+  await assert.rejects(mergeCatalogs([[reads]]), /Invalid catalog/);
+});
+
 for (const [label, change] of [
   ['wrong version', entity => { entity.spec.architecture.version = '0.2'; }],
   ['unknown verb', entity => { entity.spec.architecture.interactions = [interaction('invokes', 'api:cart/cart-api')]; }],

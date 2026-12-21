@@ -26,6 +26,8 @@ npm run demo
 
 The demo creates a fresh `.demo/commerce-*` directory with three extracted catalogs, `combined.yaml`, `architecture.mmd`, and `arch.drift.json`. The report compares the combined catalog with the bundled synthetic evidence.
 
+For a separate static GitHub Pages-ready example, run `npm run demo:crm`. [Cedar CRM: setup and walkthrough](examples/crm/README.md) covers three fictional repositories, API exchanges, component usage, storage, policies, and external integrations. It opens its combined YAML automatically and lets visitors replace it locally.
+
 Open its combined catalog in the browser:
 
 ```sh
@@ -354,7 +356,12 @@ npm run --silent arch -- explore combined.yaml --root /path/to/catalogs > archit
 - `graph` writes a Mermaid flowchart of the declared model. Typed edges and unresolved targets remain explicit. Dashed `in-system` links show component membership without repeating it for children in the same system. It is an export format, not an interactive HLD/LLD viewer or evidence of runtime behavior.
 - `explore` writes a Markdown report with a top-level map and linked component views. Overview arrows labeled `via` summarize resolved API bindings across components; they never assert a direct call by a parent. Each component view shows its immediate `subcomponentOf` children, declared connections, API bindings, and the declaring source. Open the report in a Markdown preview with Mermaid support. Library consumers can generate the same report with `catalogToMarkdown(catalogs)`.
 - `view` serves a read-only visual workspace for the same model. Select a node or relation to inspect its declaration or contract. Open a component to see its immediate children; navigate back through breadcrumbs or browser history. Search includes nested components. The URL fragment preserves the current level and selected node. Zoom, pan and fit only affect the view, not the catalog.
+- Run `arch view` without inputs to start empty, then use **Open manifest** to load a generated YAML stream (including the result of `arch merge`). The loopback server validates it and returns the view to the requesting tab without saving the file or replacing the server snapshot. Reloading returns to the launch state. Invalid files leave the current graph intact.
+- Select a component and choose **Who uses this component?** to see a focused map of its direct incoming relationships and consumers of its provided APIs or published events. Containment is navigation context, not usage. Inspect the original edges to see their declared contracts and source references. This view does not follow transitive dependencies or infer runtime traffic.
+- Select a resource and choose **Who reads or writes?** to show its declared readers and writers. Optional `dataCategories` on a `reads` or `writes` interaction lists category names for that edge, not field values, table schema, or access grants. Generic dependencies and `shares-state` do not count as reads or writes. An empty group means no such edges were declared in the opened manifest, not that no such access exists.
+- Optional `spec.architecture.storagePolicy` on a `Resource` documents access and retention without creating graph edges. `access` entries specify `principal` (component, group, or user ref), `action` (`read` or `write`), `effect` (`allow` or `deny`), and an optional `condition`. `retention` specifies `mechanism`, `scope`, and optional `durationDays`. Both accept an optional relative `source` with `path` and `line`. Omit unknown facts; the viewer does not evaluate rule conflicts, check deployed permissions, or infer a duration.
 - `view --snapshot snapshot.json`, `query`, and `mcp` read the same verified snapshot. `mcp` serves read-only tools over stdio; use the `arch` executable directly so npm does not write banners to its protocol stream.
+- `view --snapshot snapshot.json --preview step.json` opens an optional step comparison on a declared edge. The file pins `snapshotId` and `edgeId`; it supplies the input, decision, current branches, output, proposed path, and field comparisons. It is a read-only illustration, not a catalog change, runtime trace, or compatibility check. Omit `--preview` to use the normal viewer.
 - `check` regenerates in memory and compares exact canonical YAML bytes. It returns 1 for missing/stale output and does not repair or mutate it. This is declaration freshness, not proof that declarations match runtime behavior.
 - `diff` reads two generated-profile catalogs and writes a structured JSON change report, including source-only entity changes.
 - `drift` compares one or more catalogs with an evidence JSON file (up to 16 MiB) and writes a JSON report to stdout. Exit 0 means the analysis completed, including reports with findings. Invalid inputs return 2.
@@ -391,6 +398,30 @@ const entities = await extractCatalog([
 ```
 
 `extractRepository(root, config, configPath?)` reads selected real files and records the actual config path. `diffCatalogs(before, after)` compares entity arrays; an empty array represents an absent baseline. `encodeCatalogYaml(entities)` serializes the generated Backstage stream; `parseConfigYaml` and `parseCatalogYaml` load YAML safely into validated objects. `writeGeneratedCatalog` performs guarded atomic writes, while the CLI controls the command workflow.
+
+### Synchronous Exchanges
+
+In a native Component declaration, add optional `operations` to a `calls` interaction under `spec.architecture.interactions`. Keep the same API in `spec.consumesApis`. The generated YAML carries these details, so opening the YAML does not require the source checkout or an analysis sidecar.
+
+```yaml
+type: calls
+target: api:catalog/item-api
+provenance: declared
+operations:
+  - name: GetItem
+    request:
+      type: ItemInput
+      format: JSON
+      selectedFields: [id]
+    response:
+      type: Item
+      format: JSON
+      schemaFields: [id, label, category]
+      selectedFields: [id, label]
+      usedFields: [id]
+```
+
+Operation names are unique within a call. Request, response, and relative `source` (`path` and `line`) are optional. The field lists are independently documented subsets, not inferred or assumed exhaustive. Responses do not create reverse dependencies. This extension does not replace containment, storage, event, or composition relationships, and it does not describe what happened during an execution.
 
 ### Snapshot Analysis
 

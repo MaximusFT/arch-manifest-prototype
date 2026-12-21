@@ -10,6 +10,9 @@ let nodes;
 let contracts;
 let edgesByRef;
 let scope;
+let usageRef;
+let projectUsage;
+let projectStorage;
 let selected;
 let relation;
 let scenario;
@@ -18,6 +21,9 @@ let edgesById;
 let layout;
 let camera;
 let drag;
+let staticCatalog;
+let previewOpen = false;
+let proposed = false;
 
 function html(tag, text, style) {
   const element = document.createElement(tag);
@@ -42,6 +48,7 @@ function button(text, action, style = 'text-button') {
 
 const nameOf = ref => nodes.get(ref)?.name ?? ref.split('/').at(-1);
 const isComponent = ref => nodes.get(ref)?.kind === 'Component';
+const isResource = ref => typeof ref === 'string' && ref.startsWith('resource:') && (nodes.has(ref) || edgesByRef.has(ref));
 const isMissing = ref => !nodes.has(ref);
 const edgeTone = edge => edge.type.startsWith('via ') || edge.type === 'calls' || edge.type === 'consumes' ? 'blue'
   : ['part-of', 'depends-on'].includes(edge.type) ? 'muted' : 'teal';
@@ -51,6 +58,8 @@ const scopeEdges = local => [...new Set([...local].flatMap(ref => edgesByRef.get
   .filter(edge => edge.type !== 'part-of' || (local.has(edge.source) && local.has(edge.target)));
 
 function scopeData() {
+  if (usageRef && isResource(usageRef)) return projectStorage(usageRef, edgesByRef);
+  if (usageRef) return projectUsage(usageRef, edgesByRef);
   if (!scope) return { members: model.roots, edges: model.overview };
   const local = new Set([scope, ...nodes.get(scope).children]);
   const edges = scopeEdges(local);
@@ -58,11 +67,14 @@ function scopeData() {
 }
 
 function currentLocation() {
+  closeStep();
   const query = new URLSearchParams(location.hash.slice(1));
   const requested = query.get('scope');
   scope = requested && isComponent(requested) ? requested : null;
+  const usage = query.get('usage');
+  usageRef = usage && ((projectUsage && isComponent(usage)) || (projectStorage && isResource(usage))) ? usage : null;
   const candidate = query.get('node');
-  selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : scope;
+  selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : usageRef ?? scope;
   relation = null;
   render();
 }
@@ -70,12 +82,15 @@ function currentLocation() {
 function storeLocation(push) {
   const query = new URLSearchParams();
   if (scope) query.set('scope', scope);
-  if (selected && selected !== scope) query.set('node', selected);
+  if (usageRef) query.set('usage', usageRef);
+  if (selected && selected !== (usageRef ?? scope)) query.set('node', selected);
   history[push ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${location.search}${query.size ? `#${query}` : ''}`);
 }
 
 function openScope(ref) {
-  const changed = scope !== ref;
+  closeStep();
+  const changed = scope !== ref || Boolean(usageRef);
+  usageRef = null;
   scope = ref;
   selected = ref;
   relation = null;
@@ -84,7 +99,19 @@ function openScope(ref) {
   if (mobile.matches) get('view-title').scrollIntoView({ block: 'start' });
 }
 
+function showUsage(ref) {
+  closeStep();
+  const previous = usageRef;
+  usageRef = ref;
+  selected = ref ?? previous;
+  relation = null;
+  storeLocation(true);
+  render();
+  get('view-title').focus();
+}
+
 function selectNode(ref) {
+  closeStep();
   selected = ref;
   relation = null;
   storeLocation(false);
@@ -93,13 +120,14 @@ function selectNode(ref) {
   if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
 }
 
-function selectEdge(edge) {
+function selectEdge(edge, scroll = true) {
+  if (edge.id !== model.preview?.edgeId) closeStep();
   relation = edge;
   selected = null;
   storeLocation(false);
   updateSelection();
   renderInspector();
-  if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
+  if (scroll && mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
 }
 
 function openReference(ref) {
@@ -131,6 +159,7 @@ function renderNavigator() {
 }
 
 async function querySnapshot(tool, args = {}) {
+  if (!model.snapshot) throw new Error('No server snapshot is selected');
   const params = new URLSearchParams({ tool, args: JSON.stringify(args) });
   const response = await fetch(`/api/query?${params}`);
   if (!response.ok) throw new Error('Snapshot query failed');
@@ -163,8 +192,8 @@ function showView(input = {}) {
 
 function renderScenarios() {
   const nav = get('scenario-nav');
-  if (!model.snapshot?.scenarios.length) return;
-  nav.hidden = false;
+  nav.hidden = !model.snapshot?.scenarios.length;
+  if (nav.hidden) { nav.replaceChildren(); return; }
   nav.replaceChildren(html('h2', 'Scenarios'));
   for (const entry of model.snapshot.scenarios) {
     nav.append(button(entry.title, async () => {
@@ -229,9 +258,14 @@ function renderChecks(panel) {
   section.append(list);
 }
 
-function renderBreadcrumbs() {
+function ancestors(ref) {
   const levels = [];
-  for (let ref = scope; ref && isComponent(ref); ref = nodes.get(ref).parent) levels.unshift(ref);
+  for (let parent = nodes.get(ref)?.parent; parent && isComponent(parent); parent = nodes.get(parent).parent) levels.unshift(parent);
+  return levels;
+}
+
+function renderBreadcrumbs() {
+  const levels = scope ? [...ancestors(scope), scope] : [];
   const breadcrumbs = get('breadcrumbs');
   breadcrumbs.replaceChildren(button('Overview', () => openScope(null)));
   for (const ref of levels) {
@@ -242,8 +276,97 @@ function renderBreadcrumbs() {
       breadcrumbs.append(current);
     } else breadcrumbs.append(button(nameOf(ref), () => openScope(ref)));
   }
-  get('view-title').textContent = scope ? nameOf(scope) : 'System overview';
-  get('view-type').textContent = scope ? 'LLD' : 'HLD';
+  const storage = usageRef && isResource(usageRef);
+  get('view-title').textContent = usageRef ? `${storage ? 'Storage' : 'Usage'}: ${nameOf(usageRef)}` : scope ? nameOf(scope) : 'System overview';
+  get('view-type').textContent = storage ? 'STORAGE' : usageRef ? 'USAGE' : scope ? 'LLD' : 'HLD';
+  get('close-usage').hidden = !usageRef;
+  get('open-step').hidden = !!usageRef || !model.preview || !scopeData().edges.some(edge => edge.id === model.preview.edgeId);
+}
+
+function closeStep(restoreFocus = false) {
+  if (!previewOpen) return;
+  previewOpen = false;
+  get('step-preview').hidden = true;
+  get('step-preview').parentElement.classList.remove('has-step-preview');
+  get('legend').hidden = false;
+  if (restoreFocus) get('open-step').focus();
+}
+
+function openStep() {
+  const edge = scopeData().edges.find(candidate => candidate.id === model.preview?.edgeId);
+  if (!edge) return;
+  selectEdge(edge, false);
+  previewOpen = true;
+  proposed = false;
+  const section = get('step-preview');
+  section.hidden = false;
+  section.parentElement.classList.add('has-step-preview');
+  get('legend').hidden = true;
+  get('step-title').textContent = model.preview.title;
+  renderStep();
+  section.scrollTop = 0;
+  get('step-title').focus();
+}
+
+function flowStage(title, value) {
+  const stage = html('section', undefined, 'flow-stage');
+  stage.append(html('h4', title), html('p', value));
+  return stage;
+}
+
+function renderStep() {
+  const preview = model.preview;
+  get('step-current').setAttribute('aria-pressed', String(!proposed));
+  get('step-proposed').setAttribute('aria-pressed', String(proposed));
+  const content = get('step-content');
+  content.replaceChildren(html('p', proposed ? 'Proposal only · Not applied' : 'Declared behavior · Not a runtime trace', 'step-status'));
+  const flow = html('div', undefined, 'step-flow');
+  flow.append(flowStage('Input', preview.input));
+  if (proposed) {
+    const change = flowStage(preview.proposal, preview.proposedPath);
+    change.classList.add('proposed-stage');
+    flow.append(change);
+  } else {
+    flow.append(flowStage('Decision', preview.decision));
+    const branches = html('ul', undefined, 'flow-branches');
+    for (const branch of preview.branches) {
+      const item = html('li');
+      item.append(flowStage(branch.title, branch.outcome));
+      branches.append(item);
+    }
+    flow.append(branches);
+  }
+  flow.append(flowStage('Output', preview.output));
+  content.append(flow);
+
+  const fields = detail(content, proposed ? 'Field impact' : 'Field origins');
+  const table = html('table', undefined, 'step-fields');
+  const headings = html('tr');
+  for (const title of proposed ? ['Field', 'Current', 'Proposed'] : ['Field', 'Current']) {
+    const heading = html('th', title);
+    heading.scope = 'col';
+    headings.append(heading);
+  }
+  const head = html('thead');
+  head.append(headings);
+  const rows = html('tbody');
+  for (const field of preview.fields) {
+    const row = html('tr');
+    const name = html('th');
+    name.scope = 'row';
+    name.append(html('code', field.name));
+    row.append(name, html('td', field.current));
+    if (proposed) row.append(html('td', field.proposed));
+    rows.append(row);
+  }
+  table.append(head, rows);
+  fields.append(table);
+  const consumers = detail(content, 'Consumer impact');
+  const source = html('a', 'Consumer query source', 'text-button');
+  source.href = preview.consumerSource;
+  source.target = '_blank';
+  source.rel = 'noopener noreferrer';
+  consumers.append(html('p', preview.consumer), source, html('p', preview.caveat, 'step-caveat'));
 }
 
 function detail(parent, title) {
@@ -264,18 +387,99 @@ function references(parent, title, refs) {
   detail(parent, title).append(list);
 }
 
+function usageList(parent, title, edges, storage = false) {
+  if (!edges.length) return;
+  const list = html('ul');
+  for (const edge of edges) {
+    const item = html('li');
+    const control = button(`${nameOf(edge.source)} · ${edge.type}`, () => selectEdge(edge));
+    control.title = edge.source;
+    item.append(control);
+    const levels = ancestors(edge.source);
+    if (levels.length) item.append(html('p', levels.map(nameOf).join(' / '), 'usage-context'));
+    if (storage) item.append(html('p', edge.dataCategories?.join(', ') ?? 'Data categories not declared', 'usage-context'));
+    list.append(item);
+  }
+  detail(parent, title).append(list);
+}
+
+function renderStorage(panel) {
+  const { readers, writers } = scopeData();
+  panel.append(html('h3', nameOf(usageRef)), html('p', usageRef, 'ref'));
+  if (isMissing(usageRef)) renderMissingTarget(panel, usageRef);
+  else if (nodes.get(usageRef).owner) panel.append(html('p', nodes.get(usageRef).owner, 'ref'));
+  for (const [title, edges] of [['Readers', readers], ['Writers', writers]]) {
+    if (edges.length) usageList(panel, `${title} (${new Set(edges.map(edge => edge.source)).size})`, edges, true);
+    else detail(panel, `${title} (0)`).append(html('p', `No ${title.toLowerCase()} declared in this manifest.`));
+  }
+  renderStoragePolicy(panel, nodes.get(usageRef));
+}
+
+function renderStoragePolicy(panel, node) {
+  const policy = node?.storagePolicy;
+  const access = detail(panel, 'Declared access');
+  access.append(html('p', 'Manifest declarations, not verified permissions.'));
+  if (!policy?.access) access.append(html('p', 'No access rules declared in this manifest.'));
+  else {
+    const list = html('ul');
+    for (const rule of policy.access) {
+      const item = html('li');
+      item.append(html('strong', `${rule.effect === 'allow' ? 'Allow' : 'Deny'} ${rule.action}`), html('p', rule.principal, 'ref'));
+      if (rule.condition) item.append(html('p', rule.condition));
+      if (rule.source) item.append(html('p', `${rule.source.path}:${rule.source.line}`, 'ref'));
+      list.append(item);
+    }
+    access.append(list);
+  }
+  const retention = detail(panel, 'Declared retention');
+  if (!policy?.retention) {
+    retention.append(html('p', 'Retention not declared in this manifest.'));
+    return;
+  }
+  const { mechanism, scope: covered, durationDays, source } = policy.retention;
+  const metadata = html('dl');
+  for (const [label, value] of [['Mechanism', mechanism], ['Scope', covered], ['Duration', durationDays === undefined ? 'Not declared' : `${durationDays} ${durationDays === 1 ? 'day' : 'days'}`]]) {
+    metadata.append(html('dt', label), html('dd', value));
+  }
+  retention.append(metadata);
+  if (source) retention.append(html('p', `${source.path}:${source.line}`, 'ref'));
+}
+
+function renderUsage(panel) {
+  const { direct, bindings, count } = scopeData();
+  panel.append(html('h3', nameOf(usageRef)), html('p', usageRef, 'ref'));
+  panel.append(html('p', `${count} distinct ${count === 1 ? 'consumer' : 'consumers'} in this manifest`));
+  if (!count) panel.append(html('p', 'No incoming usage declared.'));
+  usageList(panel, 'Direct relationships', direct);
+  for (const { provision, consumers } of bindings) {
+    const group = detail(panel, `Via ${nameOf(provision.target)}`);
+    group.append(html('p', provision.target, 'ref'));
+    usageList(group, 'Declared consumers', consumers);
+  }
+}
+
 function renderInspector() {
   const panel = get('inspector');
   const heading = html('div', undefined, 'section-heading');
-  heading.append(html('h2', 'Inspector'), html('span', relation ? 'RELATION' : selected ? 'ENTITY' : 'CATALOG', 'badge'));
+  const focusedUsage = usageRef && selected === usageRef && !relation;
+  heading.append(html('h2', 'Inspector'), html('span', relation ? 'RELATION' : focusedUsage ? (isResource(usageRef) ? 'STORAGE' : 'USAGE') : selected ? 'ENTITY' : 'CATALOG', 'badge'));
   panel.replaceChildren(heading);
-  renderScenario(panel);
+  if (focusedUsage) {
+    if (isResource(usageRef)) renderStorage(panel);
+    else renderUsage(panel);
+    return;
+  }
+  if (!usageRef) renderScenario(panel);
   if (relation) {
     const api = relation.type.startsWith('via ') ? relation.type.slice(4) : relation.target;
     panel.append(html('h3', relation.type.startsWith('via ') ? 'API binding' : relation.type));
     if (relation.type.startsWith('via ')) panel.append(html('p', 'Summary of declared consumer/provider relationships.'));
     if (relation.description) panel.append(html('p', relation.description));
     references(panel, 'Endpoints', [relation.source, relation.target]);
+    if (relation.type === 'reads' || relation.type === 'writes') {
+      detail(panel, 'Declared data categories').append(html('p', relation.dataCategories?.join(', ') ?? 'Not declared in this manifest'));
+    }
+    renderOperations(panel, relation);
     renderConsumerDetails(panel, relation);
     if (isMissing(relation.target) && !contracts.has(api)) renderMissingTarget(panel, relation.target);
     renderContract(panel, contracts.get(api));
@@ -296,6 +500,10 @@ function renderInspector() {
   }
   const node = nodes.get(selected);
   if (!selected) {
+    if (!model.loaded) {
+      panel.append(html('h3', 'No manifest open'));
+      return;
+    }
     panel.append(html('h3', 'Declared architecture'));
     const connected = contracts.size ? [...contracts.values()].filter(contract => contract.status === 'resolved').length : 0;
     panel.append(html('p', `${model.roots.length} top-level components · ${connected} resolved API contracts`));
@@ -307,6 +515,14 @@ function renderInspector() {
   panel.append(html('h3', nameOf(selected)), html('p', selected, 'ref'));
   if (!node && !contracts.has(selected)) renderMissingTarget(panel, selected);
   if (node?.description) panel.append(html('p', node.description));
+  if (projectUsage && isComponent(selected)) {
+    const ref = selected;
+    panel.append(button('Who uses this component?', () => showUsage(ref), 'usage-action'));
+  }
+  if (projectStorage && isResource(selected)) {
+    const ref = selected;
+    panel.append(button('Who reads or writes?', () => showUsage(ref), 'usage-action'));
+  }
   if (isComponent(selected) && scope !== selected) {
     const ref = selected;
     panel.append(button('Open component →', () => openScope(ref), 'primary'));
@@ -319,21 +535,64 @@ function renderInspector() {
     }
     detail(panel, 'Declaration').append(metadata);
   }
+  if (projectStorage && isResource(selected)) renderStoragePolicy(panel, node);
   const incident = (edgesByRef.get(selected) ?? []).filter(edge => edge.type !== 'part-of');
   for (const edge of incident) {
     if (edge.target === selected) renderConsumerDetails(panel, edge, true);
   }
-  if (incident.length) {
+  for (const [title, connections] of [
+    ['Incoming connections', incident.filter(edge => edge.target === selected && edge.source !== selected)],
+    ['Outgoing connections', incident.filter(edge => edge.source === selected)],
+  ]) {
+    if (!connections.length) continue;
     const list = html('ul');
-    for (const edge of incident) {
+    for (const edge of connections) {
       const other = edge.source === selected ? edge.target : edge.source;
       const item = html('li');
       item.append(button(`${edge.type} · ${nameOf(other)}`, () => selectEdge(edge)));
       list.append(item);
     }
-    detail(panel, 'Connections').append(list);
+    detail(panel, `${title} (${connections.length})`).append(list);
+  }
+  if (isComponent(selected)) {
+    const consumers = incident.filter(edge => edge.source === selected && edge.type === 'provides')
+      .flatMap(edge => contracts.get(edge.target)?.consumers ?? []).filter(ref => ref !== selected);
+    const unique = [...new Set(consumers)];
+    references(panel, `Consumers via provided APIs (${unique.length})`, unique);
   }
   renderContract(panel, contracts.get(selected));
+}
+
+function renderOperations(panel, edge) {
+  if (edge.type !== 'calls') return;
+  const section = detail(panel, 'Request and response');
+  if (!edge.operations?.length) {
+    section.append(html('p', 'Operation details not declared in this manifest.'));
+    return;
+  }
+  for (const [index, operation] of edge.operations.entries()) {
+    const disclosure = html('details', undefined, 'operation');
+    disclosure.open = index === 0;
+    disclosure.append(html('summary', operation.name));
+    for (const [label, direction, message] of [
+      ['Request', `${nameOf(edge.source)} → ${nameOf(edge.target)}`, operation.request],
+      ['Response', `${nameOf(edge.target)} → ${nameOf(edge.source)}`, operation.response],
+    ]) {
+      const card = detail(disclosure, label);
+      if (!message) { card.append(html('p', 'Not declared')); continue; }
+      card.append(html('p', direction, 'operation-direction'));
+      const fields = html('dl');
+      for (const [name, value] of [['Type', message.type], ['Format', message.format],
+        ['Schema fields listed', message.schemaFields?.join(', ')],
+        [label === 'Request' ? 'Sent fields listed' : 'Selected fields listed', message.selectedFields?.join(', ')],
+        ['Used fields listed', message.usedFields?.join(', ') ?? (label === 'Response' ? 'Not declared' : undefined)]]) {
+        if (value) fields.append(html('dt', name), html('dd', value));
+      }
+      card.append(fields);
+    }
+    if (operation.source) disclosure.append(html('p', `${operation.source.path}:${operation.source.line}`, 'ref'));
+    section.append(disclosure);
+  }
 }
 
 function renderMissingTarget(panel, ref) {
@@ -416,7 +675,7 @@ function drawNode(ref, position) {
   const node = nodes.get(ref);
   const name = nameOf(ref);
   const group = shape('g', {
-    class: `graph-node${scope === ref ? ' is-scope' : ''}${node ? '' : ' is-unresolved'}`,
+    class: `graph-node${(usageRef ?? scope) === ref ? ' is-scope' : ''}${node ? '' : ' is-unresolved'}`,
     transform: `translate(${position.x},${position.y})`, tabindex: 0, role: 'button', 'aria-label': `${name}${node ? '' : ' (unresolved)'}`,
     'data-tone': nodeTone(ref),
   });
@@ -437,8 +696,8 @@ function drawNode(ref, position) {
   return group;
 }
 
-function drawEdge(edge, index) {
-  const geometry = routeEdge(layout, edge, mobile.matches, index);
+function drawEdge(edge, index, offset) {
+  const geometry = routeEdge(layout, edge, mobile.matches, index, offset);
   const missing = isMissing(edge.source) || isMissing(edge.target);
   const tone = edgeTone(edge);
   const title = edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type;
@@ -458,7 +717,13 @@ function drawEdge(edge, index) {
 
 function renderGraph() {
   const { members, edges } = scopeData();
-  layout = layoutGraph(members, edges, mobile.matches, scope);
+  const storage = usageRef && isResource(usageRef);
+  layout = layoutGraph(members, edges, mobile.matches, usageRef ? undefined : scope, storage ? usageRef : undefined);
+  const parallel = new Set();
+  if (storage) {
+    const readers = new Set(edges.filter(edge => edge.type === 'reads').map(edge => edge.source));
+    for (const edge of edges) if (edge.type === 'writes' && readers.has(edge.source)) parallel.add(edge.source);
+  }
   shapes.clear();
   const defs = shape('defs', {});
   for (const [tone, color] of Object.entries({ blue: '#466aa5', teal: '#537e75', muted: '#74898a', amber: '#9b6a32' })) {
@@ -466,8 +731,9 @@ function renderGraph() {
     marker.append(shape('path', { d: 'M0 0L9 4.5L0 9z', fill: color }));
     defs.append(marker);
   }
-  svg.replaceChildren(defs, ...edges.map(drawEdge), ...members.map(ref => drawNode(ref, layout.positions.get(ref))));
-  get('graph-status').textContent = members.length ? '' : 'No components in this catalog';
+  svg.replaceChildren(defs, ...edges.map((edge, index) => drawEdge(edge, index, parallel.has(edge.source) ? (edge.type === 'reads' ? -13 : 13) : 0)),
+    ...members.map(ref => drawNode(ref, layout.positions.get(ref))));
+  get('graph-status').textContent = members.length || !model.loaded ? '' : 'No components in this catalog';
   const legend = get('legend');
   legend.replaceChildren();
   for (const [label, tone, show] of [
@@ -516,13 +782,72 @@ function graphPoint(event) {
 }
 
 function render() {
+  get('graph').toggleAttribute('hidden', !model.loaded);
+  get('canvas-controls').hidden = !model.loaded;
   renderNavigator();
   renderBreadcrumbs();
   renderGraph();
   renderInspector();
 }
 
+function installCatalog(catalog) {
+  closeStep();
+  model = catalog;
+  scenario = null;
+  checks = null;
+  nodes = new Map(model.nodes.map(node => [node.ref, node]));
+  contracts = new Map(model.contracts.map(contract => [contract.api, contract]));
+  edgesById = new Map(model.edges.map(edge => [edge.id, edge]));
+  edgesByRef = new Map();
+  for (const edge of model.edges) {
+    for (const ref of new Set([edge.source, edge.target])) {
+      const related = edgesByRef.get(ref) ?? [];
+      related.push(edge);
+      edgesByRef.set(ref, related);
+    }
+  }
+  get('root-count').textContent = model.roots.length;
+  get('catalog-count').textContent = model.loaded ? `${model.nodes.length} entities` : '';
+  renderScenarios();
+  currentLocation();
+}
+
+get('open-catalog').addEventListener('click', () => get('catalog-file').click());
+get('catalog-file').addEventListener('change', async event => {
+  const input = event.currentTarget;
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  const error = get('catalog-error');
+  error.hidden = true;
+  get('open-catalog').disabled = true;
+  try {
+    if (file.size > 16 * 1024 * 1024) throw new Error('Catalog exceeds 16 MiB');
+    let catalog;
+    if (staticCatalog) catalog = await staticCatalog.parse(await file.text());
+    else {
+      const response = await fetch('./api/open-catalog', { method: 'POST', headers: { 'Content-Type': 'application/yaml' }, body: file });
+      if (!response.ok) throw new Error(await response.text() || 'Could not open the manifest');
+      catalog = await response.json();
+    }
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+    get('search').value = '';
+    installCatalog(catalog);
+  } catch (failure) {
+    error.textContent = failure.message;
+    error.hidden = false;
+  } finally {
+    get('open-catalog').disabled = false;
+  }
+});
+
 get('search').addEventListener('input', () => { if (model) renderNavigator(); });
+get('open-step').addEventListener('click', openStep);
+get('close-usage').addEventListener('click', () => showUsage(null));
+get('close-step').addEventListener('click', () => closeStep(true));
+get('step-current').addEventListener('click', () => { proposed = false; renderStep(); });
+get('step-proposed').addEventListener('click', () => { proposed = true; renderStep(); });
+get('step-preview').addEventListener('keydown', event => { if (event.key === 'Escape') closeStep(true); });
 get('fit').addEventListener('click', fit);
 get('zoom-in').addEventListener('click', () => zoom(0.8));
 get('zoom-out').addEventListener('click', () => zoom(1.25));
@@ -550,28 +875,34 @@ addEventListener('popstate', () => { if (model) currentLocation(); });
 addEventListener('hashchange', () => { if (model) currentLocation(); });
 
 try {
-  const response = await fetch('/api/catalog');
-  if (!response.ok) throw new Error('Catalog unavailable');
-  model = await response.json();
-  nodes = new Map(model.nodes.map(node => [node.ref, node]));
-  contracts = new Map(model.contracts.map(contract => [contract.api, contract]));
-  edgesById = new Map(model.edges.map(edge => [edge.id, edge]));
-  edgesByRef = new Map();
-  for (const edge of model.edges) {
-    for (const ref of new Set([edge.source, edge.target])) {
-      const related = edgesByRef.get(ref) ?? [];
-      related.push(edge);
-      edgesByRef.set(ref, related);
+  const startup = document.querySelector('meta[name="default-manifest"]');
+  let initial;
+  if (startup) {
+    staticCatalog = await import('./static-catalog.js');
+    initial = { loaded: false, usageAvailable: true, nodes: [], edges: [], contracts: [], roots: [], overview: [] };
+    try {
+      const parameter = new URLSearchParams(location.search).get('manifest');
+      const path = parameter ?? startup.content;
+      if (path) initial = await staticCatalog.open(path, location.href);
+    } catch (failure) {
+      const error = get('catalog-error');
+      error.textContent = failure.message;
+      error.hidden = false;
     }
+  } else {
+    const response = await fetch('./api/catalog');
+    if (!response.ok) throw new Error('Catalog unavailable');
+    initial = await response.json();
   }
-  get('root-count').textContent = model.roots.length;
-  get('catalog-count').textContent = `${model.nodes.length} entities`;
-  renderScenarios();
-  currentLocation();
+  if (initial.usageAvailable) ({ projectStorage, projectUsage } = await import('./usage.js'));
+  get('open-catalog').hidden = initial.loaded === undefined;
+  installCatalog(initial.loaded === undefined ? { ...initial, loaded: true } : initial);
   if (model.tools) {
     const available = await registerTools(document.modelContext ?? navigator.modelContext, model.tools, querySnapshot, showView);
     get('catalog-count').textContent += available ? ' · WebMCP ready' : ' · WebMCP unavailable';
   }
 } catch {
   get('graph-status').textContent = 'Could not load the catalog';
+} finally {
+  get('open-catalog').disabled = false;
 }

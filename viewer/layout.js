@@ -1,7 +1,7 @@
 export const nodeWidth = 182;
 export const nodeHeight = 70;
 
-export function layoutGraph(nodes, edges, vertical, focus) {
+export function layoutGraph(nodes, edges, vertical, focus, sink) {
   const outgoing = new Map(nodes.map(node => [node, []]));
   const incoming = new Map(nodes.map(node => [node, []]));
   for (const { source, target, type } of edges) {
@@ -13,7 +13,7 @@ export function layoutGraph(nodes, edges, vertical, focus) {
   }
   const order = [...nodes].sort((first, second) => outgoing.get(second).length - outgoing.get(first).length || first.localeCompare(second, 'en'));
   if (order.includes(focus)) order.unshift(...order.splice(order.indexOf(focus), 1));
-  const ranks = new Map();
+  const ranks = sink ? new Map(nodes.map(node => [node, node === sink && nodes.length > 1 ? 1 : 0])) : new Map();
   for (const first of order) {
     if (ranks.has(first)) continue;
     ranks.set(first, ranks.size ? 1 : 0);
@@ -56,7 +56,7 @@ export function layoutGraph(nodes, edges, vertical, focus) {
   return { positions, width: vertical ? minorExtent : majorExtent, height: vertical ? majorExtent : minorExtent };
 }
 
-export function routeEdge(layout, edge, vertical, index) {
+export function routeEdge(layout, edge, vertical, index, offset = 0) {
   const start = layout.positions.get(edge.source);
   const end = layout.positions.get(edge.target);
   const major = point => vertical ? point.y : point.x;
@@ -65,8 +65,8 @@ export function routeEdge(layout, edge, vertical, index) {
   const minorSize = vertical ? nodeWidth : nodeHeight;
   const point = (primary, cross) => vertical ? `${cross},${primary}` : `${primary},${cross}`;
   const label = (primary, cross) => vertical ? { x: cross, y: primary } : { x: primary, y: cross };
-  const crossStart = minor(start) + minorSize / 2;
-  const crossEnd = minor(end) + minorSize / 2;
+  const crossStart = minor(start) + minorSize / 2 + offset;
+  const crossEnd = minor(end) + minorSize / 2 + offset;
   const primaryStart = major(start) + majorSize;
   const primaryEnd = major(end) - 5;
   const middle = (primaryStart + primaryEnd) / 2;

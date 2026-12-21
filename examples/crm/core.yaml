@@ -1,0 +1,223 @@
+# Synthetic repository: core services
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: customer-service, namespace: demo, description: Owns customer profiles and loyalty information }
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  providesApis: ['api:demo/customer-api']
+  dependsOn: ['resource:demo/customer-db']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: core.yaml, line: 4 }
+    interactions:
+      - { type: reads, target: 'resource:demo/customer-db', provenance: declared, dataCategories: [Customer profile, Loyalty tier] }
+      - { type: writes, target: 'resource:demo/customer-db', provenance: declared, dataCategories: [Customer profile, Contact preferences] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: order-service, namespace: demo, description: Owns orders and records purchases }
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  providesApis: ['api:demo/order-api']
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 22 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: place-order, namespace: demo, description: Validate an order and publish its purchase event }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/order-service
+  consumesApis: ['api:demo/customer-api', 'api:demo/catalog-api']
+  providesApis: ['api:demo/purchase-events']
+  dependsOn: ['component:demo/discount-rules', 'resource:demo/order-db']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: core.yaml, line: 33 }
+    interactions:
+      - { type: calls, target: 'api:demo/customer-api', provenance: declared, description: Validate eligibility before placing the order }
+      - { type: calls, target: 'api:demo/catalog-api', provenance: declared, description: Price the selected products }
+      - { type: writes, target: 'resource:demo/order-db', provenance: declared, dataCategories: [Order identifiers, Purchase totals, Line items] }
+      - { type: publishes, target: 'api:demo/purchase-events', provenance: declared, description: Publish after the order is saved }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: discount-rules, namespace: demo, description: Evaluate eligible promotions and loyalty discounts }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/place-order
+  dependsOn: ['resource:demo/order-db']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: core.yaml, line: 55 }
+    interactions:
+      - { type: reads, target: 'resource:demo/order-db', provenance: declared, dataCategories: [Promotion rules] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: purchase-query, namespace: demo, description: Read purchase history without changing order records }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/order-service
+  dependsOn: ['resource:demo/order-db']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: core.yaml, line: 72 }
+    interactions:
+      - { type: reads, target: 'resource:demo/order-db', provenance: declared, dataCategories: [Order identifiers, Purchase totals] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: product-catalog, namespace: demo, description: Serves product summaries and price lists }
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  providesApis: ['api:demo/catalog-api']
+  dependsOn: ['resource:demo/catalog-cache', 'resource:demo/order-db']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: core.yaml, line: 89 }
+    interactions:
+      - { type: reads, target: 'resource:demo/catalog-cache', provenance: declared, dataCategories: [Product summary, List price] }
+      - { type: writes, target: 'resource:demo/catalog-cache', provenance: declared, description: Cache summary after a miss, dataCategories: [Product summary, List price] }
+      - { type: reads, target: 'resource:demo/order-db', provenance: declared, dataCategories: [Product catalog, Price list] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata: { name: customer-api, namespace: demo, description: Synthetic customer lookup contract }
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  definition: |
+    openapi: 3.0.3
+    info: {title: Customer API, version: '1.0'}
+    paths:
+      /customers/{customerId}:
+        get:
+          operationId: GetCustomer
+          parameters: [{name: customerId, in: path, required: true, schema: {type: string}}]
+          responses: {'200': {description: Customer summary}}
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 108 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata: { name: order-api, namespace: demo, description: Synthetic order and purchase history contract }
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  definition: |
+    openapi: 3.0.3
+    info: {title: Order API, version: '1.0'}
+    paths:
+      /orders:
+        get:
+          operationId: ListPurchases
+          responses: {'200': {description: Purchase list}}
+        post:
+          responses: {'201': {description: Order created}}
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 127 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata: { name: catalog-api, namespace: demo, description: Synthetic product summary contract }
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  definition: |
+    openapi: 3.0.3
+    info: {title: Product API, version: '1.0'}
+    paths:
+      /products:
+        get:
+          responses: {'200': {description: Current product summaries}}
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 147 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata: { name: purchase-events, namespace: demo, description: Synthetic purchase event contract }
+spec:
+  type: asyncapi
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  definition: |
+    asyncapi: 3.0.0
+    info: {title: Purchase Events, version: '1.0'}
+    channels:
+      purchaseCreated:
+        address: purchases.created
+        messages:
+          event:
+            payload:
+              type: object
+              properties:
+                orderId: {type: string}
+                total: {type: number}
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 164 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: customer-db, namespace: demo, description: Internal relational store for customer profiles }
+spec:
+  type: postgresql
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: core.yaml, line: 187 }
+    storagePolicy:
+      access:
+        - { principal: 'component:demo/customer-service', action: read, effect: allow }
+        - { principal: 'component:demo/customer-service', action: write, effect: allow }
+        - { principal: 'group:demo/temporary-agents', action: write, effect: deny, condition: Temporary support role }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: order-db, namespace: demo, description: Internal relational store for orders, price lists and promotions }
+spec:
+  type: postgresql
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 204 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: catalog-cache, namespace: demo, description: Short-lived product and price summaries }
+spec:
+  type: redis
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: core.yaml, line: 213 }
+    storagePolicy:
+      retention: { mechanism: TTL, scope: Product and list-price summaries, durationDays: 1 }

@@ -1,70 +1,13 @@
-import { stringifyEntityRef } from '@backstage/catalog-model';
-import { mergeCatalogs, type ArchitectureEdge, type CatalogEntity } from './catalog.ts';
-import { renderMermaid, type MermaidEdge } from './graph.ts';
+import { mergeCatalogs, type CatalogEntity } from './catalog.ts';
+import { renderMermaid } from './graph.ts';
+import { projectExplorer } from './projection.ts';
 
 function text(value: string): string {
   return value.replace(/[&<>\\`*_{}\[\]()#+.!|~]/gu, character => `&#${character.codePointAt(0)};`).replace(/\s+/gu, ' ');
 }
 
 export async function buildExplorer(inputs: readonly unknown[]) {
-  const { entities, edges, contracts } = await mergeCatalogs(inputs);
-  const byRef = new Map(entities.map(entity => [stringifyEntityRef(entity), entity]));
-  const components = entities.filter(entity => entity.kind === 'Component');
-  const sections = new Map(components.map((entity, index) => [stringifyEntityRef(entity), index + 1]));
-  const childrenByParent = new Map<string, string[]>();
-  const roots: string[] = [];
-  for (const reference of sections.keys()) {
-    const parent = byRef.get(reference)?.spec.subcomponentOf;
-    if (parent && sections.has(parent)) {
-      const children = childrenByParent.get(parent) ?? [];
-      children.push(reference);
-      childrenByParent.set(parent, children);
-    } else roots.push(reference);
-  }
-  const incident = new Map<string, ArchitectureEdge[]>();
-  for (const edge of edges) {
-    for (const reference of new Set([edge.source, edge.target])) {
-      const related = incident.get(reference) ?? [];
-      related.push(edge);
-      incident.set(reference, related);
-    }
-  }
-  const contractByRef = new Map(contracts.map(contract => [contract.api, contract]));
-  const rootByRef = new Map<string, string>();
-  const rootEntities = new Map<string, CatalogEntity>();
-  for (const root of roots) {
-    rootEntities.set(root, byRef.get(root)!);
-    const pending = [root];
-    while (pending.length) {
-      const member = pending.pop()!;
-      rootByRef.set(member, root);
-      pending.push(...(childrenByParent.get(member) ?? []));
-    }
-  }
-  const overview = new Map<string, MermaidEdge & { declarations: ArchitectureEdge[] }>();
-  for (const edge of edges) {
-    const source = rootByRef.get(edge.source);
-    if (!source) continue;
-    const targets = edge.type === 'hosts' ? [edge.target] : edge.type === 'calls' || edge.type === 'consumes'
-      ? contractByRef.get(edge.target)?.providers ?? [] : [];
-    for (const provider of targets) {
-      const target = rootByRef.get(provider);
-      if (!target || source === target) continue;
-      const type = edge.type === 'hosts'
-        ? (source === edge.source && target === edge.target ? 'hosts' : 'hosts (summary)')
-        : `via ${edge.target}`;
-      const key = JSON.stringify([source, target, type]);
-      const summary = overview.get(key) ?? { source, target, type, declarations: [] };
-      summary.declarations.push(edge);
-      if (edge.type !== 'hosts') {
-        const provision = (incident.get(provider) ?? []).find(candidate => candidate.type === 'provides' && candidate.target === edge.target);
-        if (provision) summary.declarations.push(provision);
-      }
-      overview.set(key, summary);
-    }
-  }
-  return { byRef, sections, childrenByParent, roots, incident, contractByRef, rootEntities,
-    overview: [...overview.values()].map(edge => ({ ...edge, declarations: [...new Set(edge.declarations)] })) };
+  return projectExplorer(await mergeCatalogs(inputs));
 }
 
 export async function catalogToMarkdown(inputs: readonly unknown[]): Promise<string> {

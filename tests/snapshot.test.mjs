@@ -51,8 +51,22 @@ test('snapshot verifies catalog bytes and resolves scenario steps to stable decl
   const endpoint = `${url}/api/query?${new URLSearchParams({ tool: 'get_scenario', args: '{"id":"basket"}' })}`;
   assert.deepEqual(await (await fetch(endpoint)).json(), scenario);
   const viewer = await (await fetch(`${url}/api/catalog`)).json();
+  assert.equal(viewer.preview, undefined);
   assert.deepEqual(viewer.edges.find(candidate => candidate.id === edgeId(key)).consumerDetails, details);
   assert.equal((await fetch(`${url}/api/query?tool=read_file`)).status, 400);
+  const preview = { snapshotId: snapshot.id, edgeId: edgeId(key), title: 'Basket enrichment', input: 'Basket ID', decision: 'Eligible for enrichment',
+    branches: [{ title: 'Read', outcome: 'Enriched basket' }, { title: 'Skip', outcome: 'Stored basket' }], output: 'Basket',
+    proposal: 'Remove enrichment', proposedPath: 'Return the stored basket', fields: [{ name: 'items', current: 'Stored basket', proposed: 'Unchanged' }],
+    consumer: 'The header reads only the basket ID', consumerSource: `https://github.com/example/basket/blob/${'a'.repeat(40)}/src/query.graphql#L1`,
+    caveat: 'Other consumers were not checked' };
+  await assert.rejects(startViewer([], 0, snapshot, false, { ...preview, snapshotId: original.id }), /must match a declared edge/);
+  await assert.rejects(startViewer([], 0, snapshot, false, { ...preview, edgeId: edgeId({ ...key, type: 'reads' }) }), /must match a declared edge/);
+  await assert.rejects(startViewer([], 0, snapshot, false, { ...preview, consumerSource: 'https://other.example/query' }), /must match a declared edge/);
+  const experiment = await startViewer([], 0, snapshot, false, preview);
+  context.after(() => new Promise(resolve => experiment.server.close(resolve)));
+  const { preview: rendered, ...unchanged } = await (await fetch(`${experiment.url}/api/catalog`)).json();
+  assert.deepEqual(rendered, preview);
+  assert.deepEqual(unchanged, viewer);
   const request = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
   const messages = [
     request(0, 'tools/list'),
