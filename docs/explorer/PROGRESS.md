@@ -56,3 +56,18 @@ Revision: `Add local impact, changes and runtime analysis`. Stage 3 remote: `cf8
 | D4 | PASS | Same algorithm and schema for CLI/browser. Cedar exercises one of each status; Commerce exercises confirmed, undeclared and unresolved, with no false not-observed. Browser filter, observed diagram, clear and bad evidence pass. |
 
 `npm run verify` (215 tests), isolated `npm run test:package`, fresh `npm run demo:crm`, `git diff --check`, and Edge B–D routes in both builds passed. DOM test asserts no POST or off-origin request during secondary imports and literal display of markup. File boundary and disallowed path checks run in the focused test. Add `EXPLORER_FIXTURES_URL=<static-root-url>` to the stage 3 browser command. Changes and Runtime parse additional files locally in both builds. Runtime confirms calls for the supplied evidence set only.
+
+## 5. Readiness and review handoff
+
+Revision: `Rehearse Explorer pilot and measure large catalog readiness`. Stage 4 remote: `72220c8d75d73b4014a6b033ffcaa4990212e854`.
+
+| ID | Status | Reproduction and result |
+| --- | --- | --- |
+| E1 | PASS | [Generator](../../scripts/generate-explorer-load.mjs), [benchmark](../../scripts/benchmark-explorer.mjs), and [raw results](REVIEW.md#load-results). 567 entities, 2,685 edges, no missing targets or lost tree entries. All five median targets met on the recorded local Edge profile. |
+| E2 | BLOCKED | No authorized application, connected service repositories/exports, workflow owner, or approved revisions. [Protocol and blank record](PILOT.md). Synthetic rehearsal: 12 matched, 0 absent, 0 incorrect, 0 uncheckable; two changes validated; Commerce extract/check/merge passed. No real maintenance or authoring time measured. |
+| E3 | BLOCKED | No approved participants. [Synthetic answer key](PILOT.md#synthetic-rehearsal-not-participant-evidence) is not participant data. No completions, timings or usability claims. |
+| E4 | PASS | [Separate readiness decisions and remaining risks](REVIEW.md#readiness). Demo ready; isolated pilot ready with limits; broader readiness not established. |
+
+Resolved in this iteration: custom component types under client ancestors disappeared; nested page blocks leaked into their parent's Page View; applying filters could remove visible tree ancestors; first mobile Page entry inherited the list's scroll. Regression tests cover custom types, nested page ownership and first Page entry; the full browser route and benchmark were rerun.
+
+Final checks: help, verify (217 tests), isolated package, fresh static build, Commerce, clean diff, empty Node and the final route in Edge static and Node including 1440x900, 390x844, 780/781 px. See [review handoff](REVIEW.md) for commands, exact input IDs and limitations. No Pages publication or merge into main.

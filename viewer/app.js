@@ -31,6 +31,7 @@ let mode = 'architecture';
 let clientRoot;
 let pageRef;
 let clientSettings = new Map();
+let pageScroll = new Map();
 let architectureCamera;
 let usageReturn;
 let journeys = [];
@@ -91,6 +92,12 @@ function filtered(data) {
     return declarations.some(declaration => matches(declaration[subject], declaration));
   });
   for (const edge of edges) { context.add(edge.source); context.add(edge.target); }
+  if (data.rows) {
+    const visible = new Set(data.rows.map(row => row.node.ref));
+    for (const ref of [...active, ...context]) if (visible.has(ref)) {
+      for (const parent of ancestors(ref)) if (visible.has(parent)) context.add(parent);
+    }
+  }
   const members = data.members.filter(ref => active.has(ref) || context.has(ref));
   return { ...data, edges, members, hidden: data.members.length - members.length, context: new Set(members.filter(ref => !active.has(ref))) };
 }
@@ -109,12 +116,13 @@ function frontendData() {
 }
 
 function rememberPosition() {
-  if (usageRef) return;
+  if (usageRef || analysis.mode) return;
   if (mode === 'architecture') architectureCamera = { scope, camera: camera && { ...camera } };
   if (mode === 'frontend' && clientRoot) {
     if (settings().diagram) settings().camera = camera && { ...camera };
     else settings().scroll = get('frontend-panel').scrollTop;
   }
+  if (mode === 'page' && pageRef && !get('frontend-panel').hidden) pageScroll.set(pageRef, get('frontend-panel').scrollTop);
 }
 
 function html(tag, text, style) {
@@ -1325,7 +1333,10 @@ function render() {
   renderResearch();
   renderBreadcrumbs();
   if (client) {
-    if (mode === 'page') renderPage(panel); else renderFrontend(panel);
+    if (mode === 'page') {
+      renderPage(panel);
+      panel.scrollTop = pageScroll.get(pageRef) ?? 0;
+    } else renderFrontend(panel);
     if (mode === 'frontend' && clientRoot && !diagram) panel.scrollTop = settings().scroll;
     updateClientSelection();
   }
@@ -1346,6 +1357,7 @@ function installCatalog(catalog) {
     getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
   });
   clientSettings = new Map();
+  pageScroll = new Map();
   architectureCamera = undefined;
   usageReturn = undefined;
   scenario = null;
@@ -1462,7 +1474,7 @@ svg.addEventListener('pointermove', event => {
 });
 svg.addEventListener('lostpointercapture', () => { drag = null; svg.classList.remove('is-panning'); });
 mobile.addEventListener('change', () => { if (model) render(); });
-addEventListener('popstate', () => { if (model) currentLocation(); });
+addEventListener('popstate', () => { if (model) { rememberPosition(); currentLocation(); } });
 addEventListener('hashchange', () => { if (model) currentLocation(); });
 
 try {

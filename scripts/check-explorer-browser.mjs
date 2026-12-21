@@ -26,6 +26,7 @@ export async function frontendRoute(page, url) {
     await page.locator('#view-title').getByText(/Page:/).waitFor();
     await page.goBack();
     await panel.locator('.client-row').filter({ hasText: 'create-order-page' }).getByRole('button', { name: 'Open page view' }).click();
+    assert.equal(await panel.evaluate(element => element.scrollTop), 0);
     await panel.locator('.page-block').filter({ hasText: 'discount-preview' }).getByRole('button', { name: /reads · selected-customer/ }).click();
     await inspector.getByRole('button', { name: 'selected-customer', exact: true }).click();
     await inspector.getByRole('button', { name: 'Who reads or writes?' }).click();

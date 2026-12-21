@@ -1,11 +1,12 @@
 const anchorTypes = new Set(['website', 'microfrontend', 'page']);
-const treeTypes = new Set([...anchorTypes, 'module', 'api-client']);
+const backendTypes = new Set(['service', 'external-service']);
 const administrative = new Set(['part-of', 'in-system']);
+const clientTreeNode = node => node?.kind === 'Component' && !backendTypes.has(node.type);
 
 export function frontendRoot(ref, nodes) {
   let root;
   const visited = new Set();
-  for (let node = nodes.get(ref); node?.kind === 'Component' && treeTypes.has(node.type) && !visited.has(node.ref); node = nodes.get(node.parent)) {
+  for (let node = nodes.get(ref); clientTreeNode(node) && !visited.has(node.ref); node = nodes.get(node.parent)) {
     visited.add(node.ref);
     if (anchorTypes.has(node.type)) root = node.ref;
     if (node.type === 'website') break;
@@ -18,7 +19,7 @@ export function frontendRoots(nodes) {
     .sort((left, right) => Number(right.type === 'website') - Number(left.type === 'website') || left.ref.localeCompare(right.ref));
 }
 
-export function frontendTree(root, nodes, collapsed = new Set()) {
+export function frontendTree(root, nodes, collapsed = new Set(), pageBoundary = false) {
   const rows = [];
   const visible = new Map();
   const pending = [{ ref: root, depth: 0 }];
@@ -26,8 +27,8 @@ export function frontendTree(root, nodes, collapsed = new Set()) {
     const { ref, depth, hiddenBy } = pending.pop();
     if (visible.has(ref)) continue;
     const node = nodes.get(ref);
-    if (node?.kind !== 'Component' || !treeTypes.has(node.type)) continue;
-    const children = (node.children ?? []).filter(child => treeTypes.has(nodes.get(child)?.type)).sort();
+    if (!clientTreeNode(node) || (pageBoundary && ref !== root && anchorTypes.has(node.type))) continue;
+    const children = (node.children ?? []).filter(child => clientTreeNode(nodes.get(child))).sort();
     visible.set(ref, hiddenBy ?? ref);
     if (!hiddenBy) rows.push({ node, depth, branch: children.length > 0 });
     for (const child of children.toReversed()) pending.push({ ref: child, depth: depth + 1, hiddenBy: hiddenBy ?? (collapsed.has(ref) ? ref : undefined) });
@@ -79,8 +80,8 @@ export function projectFrontend(root, nodes, incident, collapsed, layer = 'all')
 }
 
 export function pageBlocks(ref, nodes, incident) {
-  const { rows } = frontendTree(ref, nodes);
-  return rows.slice(1).filter(({ node }) => !anchorTypes.has(node.type)).map(({ node }) => ({
+  const { rows } = frontendTree(ref, nodes, new Set(), true);
+  return rows.slice(1).map(({ node }) => ({
     node,
     edges: (incident.get(node.ref) ?? []).filter(edge => edge.source === node.ref && !administrative.has(edge.type)),
   }));

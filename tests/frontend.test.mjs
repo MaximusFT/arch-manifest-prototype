@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { frontendRoot, frontendRoots, pageBlocks, projectFrontend } from '../viewer/frontend.js';
+import { frontendRoot, frontendRoots, frontendTree, pageBlocks, projectFrontend } from '../viewer/frontend.js';
 
 test('frontend projection keeps namespaces, containment, original calls and every provider', () => {
   const ref = name => `component:${name}`;
@@ -31,4 +31,17 @@ test('frontend projection keeps namespaces, containment, original calls and ever
   assert.deepEqual(expanded.edges.filter(relation => relation.type === 'calls').map(relation => relation.source), [ref('alpha/module'), ref('alpha/peer')]);
   assert.equal(pageBlocks(ref('alpha/page'), nodes, incident).length, 2);
   assert.deepEqual(pageBlocks(ref('beta/page'), nodes, incident), []);
+});
+
+test('custom component types inherit frontend context but nested pages own their own blocks', () => {
+  const make = (name, type, parent, children) => ({ ref: `component:fixture/${name}`, kind: 'Component', type,
+    parent: parent && `component:fixture/${parent}`, children: children.map(child => `component:fixture/${child}`) });
+  const entries = [make('shell', 'website', undefined, ['main', 'server']), make('main', 'page', 'shell', ['form', 'nested']),
+    make('form', 'form-domain', 'main', []), make('nested', 'page', 'main', ['summary']), make('summary', 'section', 'nested', []),
+    make('server', 'service', 'shell', ['handler']), make('handler', 'module', 'server', [])];
+  const nodes = new Map(entries.map(entry => [entry.ref, entry]));
+  assert.equal(frontendRoot('component:fixture/form', nodes), 'component:fixture/shell');
+  assert.equal(frontendRoot('component:fixture/handler', nodes), undefined);
+  assert.deepEqual(frontendTree('component:fixture/shell', nodes).rows.map(row => row.node.type), ['website', 'page', 'form-domain', 'page', 'section']);
+  assert.deepEqual(pageBlocks('component:fixture/main', nodes, new Map()).map(item => item.node.type), ['form-domain']);
 });
