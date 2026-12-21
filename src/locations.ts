@@ -18,7 +18,7 @@ export function anchorNested(entity: CatalogEntity, path: string, locate: Locate
   const architecture = entity.spec.architecture;
   const attach = (entry: { source?: { path: string; line: number } }, ...segments: Segment[]) => {
     const line = locate('spec', 'architecture', ...segments);
-    if (line !== undefined) entry.source = { path, line };
+    if (line !== undefined && !entry.source) entry.source = { path, line };
   };
   architecture.interactions?.forEach((relation, index) => {
     attach(relation, 'interactions', index);

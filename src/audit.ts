@@ -31,7 +31,7 @@ export const checksum = (text: string | Buffer) => createHash('sha256').update(t
 
 export async function git(root: string, args: string[], maxBuffer = 16 * 1024 * 1024) {
   try {
-    return (await execute('git', ['--no-optional-locks', '--literal-pathspecs', '-C', root, ...args], { encoding: 'utf8', maxBuffer, timeout: 20000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' } })).stdout;
+    return (await execute('git', ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-C', root, ...args], { encoding: 'utf8', maxBuffer, timeout: 20000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' } })).stdout;
   } catch { throw new Error(`Git ${args[0]} failed; verify revisions, shallow history and local object availability.`); }
 }
 

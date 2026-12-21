@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ function runNpm(args, cwd) {
 }
 
 const project = fileURLToPath(new URL('../', import.meta.url));
-const temporary = await mkdtemp(join(tmpdir(), 'arch-package-'));
+const temporary = await mkdtemp(join(await realpath(tmpdir()), 'arch-package-'));
 try {
   await runNpm(['run', 'build'], project);
   const { stdout } = await runNpm(['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], project);
@@ -25,6 +25,8 @@ try {
     'viewer/frontend.js', 'viewer/research.js', 'viewer/impact.js', 'viewer/analysis-panel.js', 'viewer/static-catalog.js',
     'evidence.schema.json', 'examples/commerce/arch.evidence.json',
     '.agents/skills/architecture-catalog/SKILL.md', 'examples/commerce/storefront/arch.config.yaml', 'examples/sidecar/arch.config.yaml',
+    'scope.schema.json', 'docs/manifest/SCOPE.example.json', 'docs/manifest/MAINTENANCE.md', 'examples/rollout/rehearse.mjs',
+    'dist/audit.js', 'dist/maintenance.js', 'dist/integration.js', 'dist/rollout.js',
   ]) {
     assert.equal(paths.has(path), true, `Missing packed file: ${path}`);
   }
@@ -116,6 +118,22 @@ try {
   const sidecarRoot = join(installedRoot, 'examples/sidecar');
   await runArch(['extract', '--root', sidecarRoot]);
   await runArch(['check', '--root', sidecarRoot]);
+  const inventory = await runArch(['inventory', '--scope', join(installedRoot, 'docs/manifest/SCOPE.example.json')]);
+  assert.equal(JSON.parse(inventory.stdout).coverage.repositories, 0);
+  const originalRules = '# User rules with no final newline';
+  await writeFile(join(consumer, 'AGENTS.md'), originalRules);
+  assert.equal(JSON.parse((await runArch(['integration', 'preview'])).stdout).files.length, 4);
+  assert.equal(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), originalRules);
+  assert.equal(JSON.parse((await runArch(['integration', 'install'])).stdout).files.length, 4);
+  assert.equal(JSON.parse((await runArch(['integration', 'install'])).stdout).files.length, 0);
+  assert.match(await readFile(join(consumer, '.agents/skills/architecture-catalog/SKILL.md'), 'utf8'), /^---\nname: architecture-catalog/);
+  await runArch(['integration', 'remove']);
+  assert.equal(await readFile(join(consumer, 'AGENTS.md'), 'utf8'), originalRules);
+  if (process.env.ARCH_REHEARSE_INSTALLED === '1') {
+    const rehearsal = await execute(process.execPath, [join(installedRoot, 'examples/rollout/rehearse.mjs')], { cwd: consumer });
+    assert.equal(JSON.parse(rehearsal.stdout).inputs, 34);
+    console.log(rehearsal.stdout.trim());
+  }
   console.log('Isolated production tarball: init/extract/check/diff/drift/merge/graph, examples, library import and TypeScript consumer passed');
 } finally {
   await rm(temporary, { recursive: true, force: true });

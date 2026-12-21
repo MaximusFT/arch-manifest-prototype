@@ -11,6 +11,7 @@ import { catalogToMarkdown } from './explore.ts';
 import { extractRepository } from './extract.ts';
 import { readArtifactFile } from './files.ts';
 import { initializeRepository } from './init.ts';
+import { rollout } from './rollout.ts';
 import { catalogToMermaid } from './graph.ts';
 import { serveMcp } from './mcp.ts';
 import { querySnapshot } from './queries.ts';
@@ -26,6 +27,8 @@ const usage = `Usage: arch <command> [options]
   audit   --root <repo> --base <sha> (--head <sha> | --worktree) [--bindings <file.json>] [--strict] [--json]
   maintain --root <repo> --base <sha> --worktree [--bindings <file.json>] [--apply --expected <sha>]
   integration <preview|install|remove> --root <repo>
+  inventory --scope <file.json> [--repository <id>]
+  aggregate --scope <file.json> [--repository <id> | --system <ref> | --slice <application-ref>] [--partial]
   diff    <before.yaml> <after.yaml> [--root <directory>]
   drift   <catalog.yaml>... --evidence <file.json> [--root <directory>]
   merge   <catalog.yaml>... [--root <directory>] [--output <file.yaml>]
@@ -68,6 +71,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
         namespace: { type: 'string' }, application: { type: 'string' }, system: { type: 'string' }, owner: { type: 'string' },
         base: { type: 'string' }, head: { type: 'string' }, worktree: { type: 'boolean' }, bindings: { type: 'string' }, strict: { type: 'boolean' }, json: { type: 'boolean' },
         apply: { type: 'boolean' }, expected: { type: 'string' },
+        scope: { type: 'string' }, repository: { type: 'string' }, slice: { type: 'string' }, partial: { type: 'boolean' },
       },
     });
     if (values.help || !positionals.length) {
@@ -75,7 +79,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       return 0;
     }
     const [command, ...files] = positionals;
-    if (!['init', 'extract', 'check', 'audit', 'maintain', 'integration', 'diff', 'drift', 'merge', 'graph', 'explore', 'view', 'query', 'mcp'].includes(command)) throw new Error(`Unknown command: ${command}`);
+    if (!['init', 'extract', 'check', 'audit', 'maintain', 'integration', 'inventory', 'aggregate', 'diff', 'drift', 'merge', 'graph', 'explore', 'view', 'query', 'mcp'].includes(command)) throw new Error(`Unknown command: ${command}`);
     if (values.snapshot !== undefined && (!['view', 'query', 'mcp'].includes(command) || files.length || !values.snapshot)) throw new Error('--snapshot replaces catalog files for view, query or mcp');
     if (values.webmcp && (command !== 'view' || !values.snapshot)) throw new Error('--webmcp requires view with --snapshot');
     if (values.preview !== undefined && (command !== 'view' || !values.snapshot || !values.preview)) throw new Error('--preview requires view with --snapshot');
@@ -86,10 +90,16 @@ export async function runCli(args: string[], output: ConsoleOutput = {
     }
     if (values.config && !['extract', 'check', 'audit', 'maintain'].includes(command)) throw new Error('--config is only valid for extract/check/audit/maintain');
     if (values.output && command !== 'merge') throw new Error('--output is only valid for merge; extract uses config.output');
-    if (command !== 'init' && [values.namespace, values.application, values.system, values.owner].some(value => value !== undefined)) {
+    if (!['init', 'aggregate'].includes(command) && [values.namespace, values.application, values.system, values.owner].some(value => value !== undefined)) {
       throw new Error('--namespace/--application/--system/--owner are only valid for init');
     }
     const root = await realpath(values.root ?? process.cwd());
+    if (command === 'inventory' || command === 'aggregate') {
+      if (!values.scope || files.length) throw new Error(`${command} requires --scope without positional files`);
+      const result = await rollout(resolve(root, values.scope), { aggregate: command === 'aggregate', repository: values.repository, system: values.system, application: values.slice, partial: values.partial });
+      output.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      return result.status === 'failed' ? 2 : 0;
+    }
     if (command === 'integration') {
       const [mode] = files;
       if (files.length !== 1 || (mode !== 'preview' && mode !== 'install' && mode !== 'remove')) throw new Error('Choose integration preview, install or remove');

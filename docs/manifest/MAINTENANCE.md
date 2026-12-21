@@ -33,3 +33,5 @@ arch audit --root "$APP_ROOT" --base "$BASE_SHA" --head "$HEAD_SHA" --json
 ```
 
 For uncommitted outputs, run `extract` twice in a disposable job checkout and compare content, then compare with the trusted base catalog. Include source, contracts, bindings and config changes in the trigger. Keep the last good aggregate on failure. A template is not an activated CI job or proof of agent installation on a particular platform.
+
+The packaged `examples/rollout/ci-check.mjs` runs the committed-catalog sequence, checks that the local checkout HEAD equals `--head`, and preserves failure from either check. The synthetic rehearsal runs it in a fresh local Git checkout. Run it with `node <installed-toolkit>/examples/rollout/ci-check.mjs --root <app> --base <sha> --head <sha> [--strict]` using the trusted package path. No hosted CI or autonomous model is configured by installing the integration.

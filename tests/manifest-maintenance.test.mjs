@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { git } from '../src/audit.ts';
 import { runCli } from '../src/cli.ts';
@@ -102,6 +103,29 @@ test('refused application preserves unmanaged files and restores source after a 
   assert.match((await cli(...args)).error, /hand-written/);
   assert.equal(await readFile(file, 'utf8'), changed);
   assert.equal(await readFile(join(root, 'arch.catalog.yaml'), 'utf8'), '# Manual catalog');
+});
+
+test('retains a dependency when one of two calls is removed and follows a stable ref after rename', async context => {
+  const { root, file, cli, commit } = await fixture(context);
+  const twoCalls = original.replace('return response.name;', 'client.get([\'name\',\'tier\',\'nested.Tier\']); return response.name;');
+  await writeFile(file, twoCalls);
+  const base = await commit('Two calls');
+  await writeFile(file, original);
+  const checked = await cli('audit', '--base', base, '--worktree', '--strict');
+  assert.equal(checked.code, 0, checked.error);
+  assert.ok(!checked.report.findings.some(finding => finding.kind === 'possibly-removed-dependency'));
+  await git(root, ['mv', 'src/ui.ts', 'src/renamed.ts']);
+  const moved = await cli('audit', '--base', base, '--worktree', '--strict');
+  assert.equal(moved.code, 0, moved.error);
+  assert.ok(moved.report.findings.some(entry => entry.path === 'src/renamed.ts' && entry.ref === 'component:audit/ui'));
+  const head = await commit('Same ref, new path');
+  const shallow = await mkdtemp(join(tmpdir(), 'arch-shallow-'));
+  context.after(() => rm(shallow, { recursive: true, force: true }));
+  await git(shallow, ['clone', '--depth', '1', pathToFileURL(root).href, '.']);
+  let diagnostic = '';
+  const code = await runCli(['audit', '--root', shallow, '--base', base, '--head', head], { stdout() {}, stderr: text => { diagnostic += text; } });
+  assert.equal(code, 2);
+  assert.match(diagnostic, /shallow history/);
 });
 
 test('integration previews, installs idempotently and removes only its own additions', async context => {

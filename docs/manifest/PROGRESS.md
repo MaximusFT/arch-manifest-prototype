@@ -62,3 +62,32 @@ Revision: `Audit mapped source changes and maintain managed declarations` (T3: `
 | T4.3 | NOT RUN | Executed deterministic maintenance and committed/worktree detection locally; unsupported, staged/untracked, lock contention and safe rollback demonstrated. The skill and CI procedure are packaged, not a hosted runner or an automatically invoked AI model. Shallow history and the full developer/CI rollout still require dedicated rehearsal. |
 
 Production audit is intentionally limited to explicit named local import bindings, literal selections and recognized AST use shapes. Ambiguity remains a review input. No model, third-party network, Git write, or CI mutation is performed by audit. Next: stage and verify the portable rollout bundle on synthetic Git repositories.
+
+## T5. Transfer and R rehearsal
+
+Revision: `Ship scoped manifest rollout and verified rehearsal` (T4: `a35a649`). [Transfer and reviewer steps](REVIEW.md). No real scope was provided. A temporary, owner-only synthetic suite was built anew from the installed tarball; no internal names, sources, credentials or artifacts were imported.
+
+| ID | Status | Evidence and remaining scope |
+| --- | --- | --- |
+| T5.1 | PASS | `npm run test:package`: clean tarball install, module availability, preview without writing, install twice, discovery frontmatter and restoration of pre-existing AGENTS bytes. No claim of activation in an external agent or hosted CI. |
+| T5.2 | PASS | `ARCH_REHEARSE_INSTALLED=1 npm run test:package` runs the packaged 33-repo command in a fresh directory and verifies 34 input catalogs, size limits, migration, local CI and rollback. See the criterion details below; limits are not hidden by the overall harness exit code. |
+
+| ID | Synthetic rehearsal | Company project | Evidence and unresolved part |
+| --- | --- | --- | --- |
+| R1.1 | PASS | BLOCKED | Empty returns zero; repeat with explicit plus discovered roots counted 33 once, 34 apps. Symlink ignored; no implicit scope expansion. |
+| R1.2 | PASS | BLOCKED | Baseline before writes, legacy bytes, manual catalog, dirty worktree, inaccessible and archived inputs; inventory preserved worktree status and source bytes. |
+| R2.1 | NOT RUN | BLOCKED | Stable `migration.json` refs and cross-repo provenance verified on Cedar and the synthetic shared state; duplicate claims report both origins. Multiple-provider rollout not rehearsed end-to-end. |
+| R2.2 | PASS | BLOCKED | The archived `61893cf` CLI wrote and checked its v0.1 output. Current extraction produced a source-only diff, retained owner and retention policy, preserved the manual catalog, and was unchanged on repeat. |
+| R3.1 | NOT RUN | BLOCKED | 12/12 declaration anchors match, no failed/uncheckable entries. Source fixture route and TS call sites available, but independent bidirectional human sampling and modeling time not performed. |
+| R3.2 | PASS | BLOCKED | Cedar source-browser route plus aggregate provenance index: workspace field to core provider and integration subscriber; Journey derived only from authored steps. |
+| R3.3 | PASS | BLOCKED | Installed harness executed both a selected-field use and a new state dependency mutation/repair. Strict audit/check passes and rollback restores the source/catalog. Tool times: 5,142 ms and 5,162 ms; no human effort inferred. |
+| R4.1 | PASS | BLOCKED | 34 inputs, reversed list exactly equal, 2-input client slice with snapshot, indexed ref and edge origins for full run. |
+| R4.2 | PASS | BLOCKED | Missing, archived, invalid digest, duplicate ref, stale SHA and over-16 MiB result; partial or smaller slice explicit, latest known good retained after refusals. |
+| R4.3 | NOT RUN | BLOCKED | After failures a new run and updated contract were rebuilt and all 34 verified. No killed-process resume or persisted per-job cache tested; rerun safely instead. |
+| R5.1 | PASS | BLOCKED | Installed local CI adapter checks exact head, committed YAML and strict audit. No hosted job or external agent dispatch enabled. |
+| R5.2 | PASS | BLOCKED | Integration removal preserves user rules, previous source/catalog restored, reinstallation and check verified. Outputs excluded from package. |
+| R5.3 | PASS | BLOCKED | [Fresh install and handoff](REVIEW.md), exact rehearsal command, output counts and provenance lookup; company runbook awaits approved scope. |
+
+T4 follow-up: duplicate call removal and path-only move retain the ref; shallow checkout fails with a specific diagnostic; packaged CI adapter ran on a committed synthetic update. These do not establish hosted execution or coverage for every mutation shape. Next on the approved machine: verify the tarball, complete the [scope template](SCOPE.example.json), then run `arch inventory --scope <approved-file.json>` before any modifications.
+
+Final checks on T5: `arch --help`, `npm run verify` (245 passed, typecheck and build), isolated `test:package` with the installed rehearsal and archived `61893cf`, `demo`, `demo:crm`, `demo:crm:source`, local Node/static Edge routes and documentation link checks passed. Tool runs on macOS, not Windows or hosted CI. Release checksum and package manifest are generated separately from the source revision to avoid self-reference.
