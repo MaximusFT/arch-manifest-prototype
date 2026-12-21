@@ -37,3 +37,16 @@ Revision: `Extract detailed operations and native architecture annotations` (T1:
 | T2.4 | PASS | Determinism and source movement in focused tests; existing CLI and YAML guardrails cover outside config/definition paths, symlinks and refusing manual files. Config entity and global-use anchors now identify YAML declarations; programmatic input without text retains the previous fallback. |
 
 No catalog format change. Focused verification: types and 110 tests. Next: `npm run demo:crm:source` after independent source fixtures and parity harness are added.
+
+## T3. Cedar from source
+
+Revision: `Build Cedar CRM from independent TypeScript projects` (T2: `c5cd9e6`). Full [source parity test](../../tests/manifest-source-demo.test.mjs) compares three isolated TS-driven input trees to the independent reference. `nativeDependsOn` and `noSystem` retain intentionally native-only and omitted values. The only ignored data are coordinates, empty optional interaction lists, and order of declared sets.
+
+| ID | Status | Evidence and reproduction |
+| --- | --- | --- |
+| T3.1 | PASS | 28/15/9 entities by boundary; 52 merged, same definitions, relationships and policy; only reporting unresolved. |
+| T3.2 | PASS | Isolated test changes one input comment, rebuilds and checks downstream messages and digest. Independent namespaces and multiple-provider projection covered by existing Frontend tests. |
+| T3.3 | PASS | Existing Edge route ran in both modes; exact semantic test verifies the type-only response becomes `details-unknown`. |
+| T3.4 | PASS | Edge Node/static route exercises Journey, Usage, Storage, Impact and partial inputs. Source snapshot verifies all steps; basket handoff has distinct read/write IDs; alternate build gets a different digest. |
+
+Reproduce with `npm run demo:crm:source` and the [source example instructions](../../examples/crm-source/README.md). Next: implement explicit local bindings and code-vs-declaration audit.

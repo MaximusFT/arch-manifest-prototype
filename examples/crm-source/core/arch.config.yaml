@@ -1,0 +1,10 @@
+version: "0.1"
+namespace: demo
+application: component:demo/order-service
+defaults:
+  system: system:demo/cedar-crm
+  owner: group:demo/core
+  lifecycle: experimental
+output: arch.catalog.yaml
+include:
+  - src/**/*.ts

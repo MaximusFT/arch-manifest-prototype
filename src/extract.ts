@@ -19,7 +19,7 @@ const metadataKinds = new Map([
 ]);
 const relationKinds = new Map([
   ['provides', 'api'], ['calls', 'api'], ['publishes', 'api'], ['subscribes', 'api'],
-  ['dependsOn', 'component'], ['reads', 'resource'], ['writes', 'resource'],
+  ['dependsOn', 'component'], ['nativeDependsOn', 'component'], ['reads', 'resource'], ['writes', 'resource'],
   ['sharesState', 'resource'], ['hosts', 'component'], ['uses', ''],
 ]);
 const relationTypes = new Map<string, InteractionType>([
@@ -231,6 +231,12 @@ export function extractFile(input: SourceInput, config: RepoConfig): CatalogEnti
         continue;
       }
       interaction = operation = undefined;
+      if (tag.verb === 'noSystem') {
+        if (metadata.has('system') || tag.description || tag.arguments.length) fail(input.path, tag.line, 'Expected noSystem without arguments and without system');
+        Reflect.deleteProperty(entity.spec, 'system');
+        metadata.add('system');
+        continue;
+      }
       if (tag.verb === 'external') {
         if (metadata.has(tag.verb) || tag.description || tag.arguments.join(' ') !== 'true') fail(input.path, tag.line, 'Expected external true once');
         entity.spec.architecture.external = true;
@@ -243,7 +249,7 @@ export function extractFile(input: SourceInput, config: RepoConfig): CatalogEnti
       if (tag.arguments.length !== 1) fail(input.path, tag.line, `Expected one target for ${tag.verb}`);
       let target: string;
       try {
-        target = reference(tag.arguments[0], defaultKind, config.namespace, tag.verb === 'dependsOn');
+        target = reference(tag.arguments[0], defaultKind, config.namespace, ['dependsOn', 'nativeDependsOn'].includes(tag.verb));
       } catch (error) {
         fail(input.path, tag.line, error instanceof Error ? error.message : 'Invalid reference');
       }
@@ -259,14 +265,14 @@ export function extractFile(input: SourceInput, config: RepoConfig): CatalogEnti
       const key = `${tag.verb}:${target}`;
       if (relations.has(key)) fail(input.path, tag.line, `Repeated relation: ${tag.verb} ${target}`);
       relations.add(key);
-      if (tag.verb === 'provides' && tag.description) {
-        fail(input.path, tag.line, 'Describe provided APIs in their config entity, not the provides tag');
+      if (['provides', 'nativeDependsOn'].includes(tag.verb) && tag.description) {
+        fail(input.path, tag.line, tag.verb === 'provides' ? 'Describe provided APIs in their config entity, not the provides tag' : 'Description is not supported for nativeDependsOn');
       }
       const field = tag.verb === 'provides' || tag.verb === 'publishes' ? 'providesApis' :
         tag.verb === 'calls' || tag.verb === 'subscribes' ? 'consumesApis' :
           tag.verb === 'hosts' ? undefined : 'dependsOn';
       if (field) entity.spec[field] = [...new Set([...(entity.spec[field] ?? []), target])];
-      if (tag.verb !== 'provides') {
+      if (!['provides', 'nativeDependsOn'].includes(tag.verb)) {
         const interactionType = relationTypes.get(tag.verb);
         if (!interactionType) fail(input.path, tag.line, 'Unsupported interaction');
         interaction = {

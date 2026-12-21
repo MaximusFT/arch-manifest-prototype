@@ -28,6 +28,8 @@ The demo creates a fresh `.demo/commerce-*` directory with three extracted catal
 
 For a separate static GitHub Pages-ready example, run `npm run demo:crm`. [Cedar CRM: setup and walkthrough](examples/crm/README.md) covers three fictional repositories, API exchanges, component usage, storage, policies, and external integrations. It opens its combined YAML automatically and lets visitors replace it locally.
 
+Run `npm run demo:crm:source` to build the same declared model from the three independent [TS fixture projects](examples/crm-source/README.md). `noSystem` explicitly omits the configured system default; `nativeDependsOn` emits only the native Backstage property. Existing `dependsOn` still emits both forms.
+
 Open its combined catalog in the browser:
 
 ```sh
