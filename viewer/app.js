@@ -1,5 +1,6 @@
 import { layoutGraph, nodeHeight, nodeWidth, routeEdge } from './layout.js';
 import { registerTools } from './webmcp.js';
+import { frontendRoot, frontendRoots, frontendTree, layerOf, pageBlocks, projectFrontend } from './frontend.js';
 
 const get = id => document.getElementById(id);
 const svg = get('graph');
@@ -24,6 +25,34 @@ let drag;
 let staticCatalog;
 let previewOpen = false;
 let proposed = false;
+let mode = 'architecture';
+let clientRoot;
+let pageRef;
+let clientSettings = new Map();
+let architectureCamera;
+let usageReturn;
+
+function settings() {
+  if (!clientSettings.has(clientRoot)) {
+    const rows = frontendTree(clientRoot, nodes).rows;
+    const collapsed = new Set(rows.length > 40 ? rows.filter(({ node }) => ['microfrontend', 'page'].includes(node.type) && node.ref !== clientRoot).map(({ node }) => node.ref) : []);
+    clientSettings.set(clientRoot, { collapsed, layer: 'all', diagram: false, scroll: 0 });
+  }
+  return clientSettings.get(clientRoot);
+}
+
+function frontendData() {
+  return projectFrontend(clientRoot, nodes, edgesByRef, settings().collapsed, settings().layer);
+}
+
+function rememberPosition() {
+  if (usageRef) return;
+  if (mode === 'architecture') architectureCamera = { scope, camera: camera && { ...camera } };
+  if (mode === 'frontend' && clientRoot) {
+    if (settings().diagram) settings().camera = camera && { ...camera };
+    else settings().scroll = get('frontend-panel').scrollTop;
+  }
+}
 
 function html(tag, text, style) {
   const element = document.createElement(tag);
@@ -60,6 +89,7 @@ const scopeEdges = local => [...new Set([...local].flatMap(ref => edgesByRef.get
 function scopeData() {
   if (usageRef && isResource(usageRef)) return projectStorage(usageRef, edgesByRef);
   if (usageRef) return projectUsage(usageRef, edgesByRef);
+  if (mode === 'frontend') return frontendData();
   if (!scope) return { members: model.roots, edges: model.overview };
   const local = new Set([scope, ...nodes.get(scope).children]);
   const edges = scopeEdges(local);
@@ -74,8 +104,15 @@ function currentLocation() {
   const usage = query.get('usage');
   usageRef = usage && ((projectUsage && isComponent(usage)) || (projectStorage && isResource(usage))) ? usage : null;
   const candidate = query.get('node');
-  selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : usageRef ?? scope;
-  relation = null;
+  mode = ['frontend', 'page'].includes(query.get('mode')) ? query.get('mode') : 'architecture';
+  const root = query.get('root');
+  clientRoot = root && frontendRoot(root, nodes) ? root : undefined;
+  const page = query.get('page');
+  pageRef = nodes.get(page)?.type === 'page' ? page : undefined;
+  if (mode === 'page' && !pageRef) mode = 'frontend';
+  selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : usageRef ?? (mode === 'page' ? pageRef : mode === 'frontend' ? clientRoot : scope);
+  relation = edgesById.get(query.get('edge')) ?? null;
+  if (relation) selected = null;
   render();
 }
 
@@ -83,13 +120,21 @@ function storeLocation(push) {
   const query = new URLSearchParams();
   if (scope) query.set('scope', scope);
   if (usageRef) query.set('usage', usageRef);
-  if (selected && selected !== (usageRef ?? scope)) query.set('node', selected);
+  if (mode !== 'architecture') {
+    query.set('mode', mode);
+    if (clientRoot) query.set('root', clientRoot);
+    if (mode === 'page' && pageRef) query.set('page', pageRef);
+  }
+  if (selected) query.set('node', selected);
+  if (relation?.id) query.set('edge', relation.id);
   history[push ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${location.search}${query.size ? `#${query}` : ''}`);
 }
 
 function openScope(ref) {
   closeStep();
-  const changed = scope !== ref || Boolean(usageRef);
+  const changed = scope !== ref || Boolean(usageRef) || mode !== 'architecture';
+  rememberPosition();
+  mode = 'architecture';
   usageRef = null;
   scope = ref;
   selected = ref;
@@ -99,12 +144,38 @@ function openScope(ref) {
   if (mobile.matches) get('view-title').scrollIntoView({ block: 'start' });
 }
 
+function openClient(ref, page = false) {
+  closeStep();
+  rememberPosition();
+  usageRef = null;
+  const roots = frontendRoots(nodes);
+  clientRoot = frontendRoot(ref, nodes) ?? (roots.length === 1 ? roots[0].ref : undefined);
+  if (ref && roots.some(root => root.ref === ref)) clientRoot = ref;
+  pageRef = page ? ref : undefined;
+  mode = page ? 'page' : 'frontend';
+  selected = ref ?? clientRoot;
+  relation = null;
+  storeLocation(true);
+  render();
+  get('view-title').focus();
+}
+
+function openHosted(ref) {
+  openClient(ref);
+  clientRoot = ref;
+  storeLocation(false);
+  render();
+}
+
 function showUsage(ref) {
   closeStep();
+  rememberPosition();
   const previous = usageRef;
+  if (!previous && ref) usageReturn = { selected, relation };
   usageRef = ref;
-  selected = ref ?? previous;
-  relation = null;
+  selected = ref ?? usageReturn?.selected ?? previous;
+  relation = ref ? null : usageReturn?.relation ?? null;
+  if (!ref) usageReturn = undefined;
   storeLocation(true);
   render();
   get('view-title').focus();
@@ -116,6 +187,7 @@ function selectNode(ref) {
   relation = null;
   storeLocation(false);
   updateSelection();
+  updateClientSelection();
   renderInspector();
   if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
 }
@@ -126,11 +198,13 @@ function selectEdge(edge, scroll = true) {
   selected = null;
   storeLocation(false);
   updateSelection();
+  updateClientSelection();
   renderInspector();
   if (scroll && mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
 }
 
 function openReference(ref) {
+  if (!usageRef && mode !== 'architecture' && frontendRoot(ref, nodes) === clientRoot && nodes.has(ref)) { selectNode(ref); return; }
   if (isComponent(ref)) openScope(ref);
   else selectNode(ref);
 }
@@ -277,9 +351,21 @@ function renderBreadcrumbs() {
     } else breadcrumbs.append(button(nameOf(ref), () => openScope(ref)));
   }
   const storage = usageRef && isResource(usageRef);
+  get('architecture-mode').setAttribute('aria-pressed', String(mode === 'architecture'));
+  get('frontend-mode').setAttribute('aria-pressed', String(mode !== 'architecture'));
+  if (!usageRef && mode !== 'architecture') {
+    breadcrumbs.replaceChildren(button('Architecture', () => openScope(scope)), html('span', '/'), button('Frontend', () => openClient(clientRoot)));
+    if (mode === 'page') breadcrumbs.append(html('span', '/'), html('span', nameOf(pageRef)));
+    get('view-title').textContent = mode === 'page' ? `Page: ${nameOf(pageRef)}` : clientRoot ? `Frontend: ${nameOf(clientRoot)}` : 'Frontend';
+    get('view-type').textContent = mode === 'page' ? 'PAGE' : 'FRONTEND';
+    get('close-usage').hidden = true;
+    get('open-step').hidden = true;
+    return;
+  }
   get('view-title').textContent = usageRef ? `${storage ? 'Storage' : 'Usage'}: ${nameOf(usageRef)}` : scope ? nameOf(scope) : 'System overview';
   get('view-type').textContent = storage ? 'STORAGE' : usageRef ? 'USAGE' : scope ? 'LLD' : 'HLD';
   get('close-usage').hidden = !usageRef;
+  get('close-usage').textContent = mode === 'page' ? 'Back to page' : mode === 'frontend' ? 'Back to frontend' : 'Back to architecture';
   get('open-step').hidden = !!usageRef || !model.preview || !scopeData().edges.some(edge => edge.id === model.preview.edgeId);
 }
 
@@ -473,7 +559,8 @@ function renderInspector() {
   if (relation) {
     const api = relation.type.startsWith('via ') ? relation.type.slice(4) : relation.target;
     panel.append(html('h3', relation.type.startsWith('via ') ? 'API binding' : relation.type));
-    if (relation.type.startsWith('via ')) panel.append(html('p', 'Summary of declared consumer/provider relationships.'));
+    if (relation.evidenceIds?.length) panel.append(html('p', `Aggregated relation · ${relation.evidenceIds.length} supporting declarations. Not a direct call by the parent.`));
+    else panel.append(html('p', 'Declared'));
     if (relation.description) panel.append(html('p', relation.description));
     references(panel, 'Endpoints', [relation.source, relation.target]);
     if (relation.type === 'reads' || relation.type === 'writes') {
@@ -493,7 +580,7 @@ function renderInspector() {
       const section = detail(panel, 'Supporting declarations');
       for (const id of relation.evidenceIds) {
         const edge = edgesById.get(id);
-        if (edge) section.append(button(`${nameOf(edge.source)} · ${edge.type} · ${nameOf(edge.target)}`, () => showView({ edgeId: id })));
+        if (edge) section.append(button(`${nameOf(edge.source)} · ${edge.type} · ${nameOf(edge.target)}`, () => mode === 'frontend' ? revealClientEdge(edge) : showView({ edgeId: id })));
       }
     }
     return;
@@ -515,6 +602,11 @@ function renderInspector() {
   panel.append(html('h3', nameOf(selected)), html('p', selected, 'ref'));
   if (!node && !contracts.has(selected)) renderMissingTarget(panel, selected);
   if (node?.description) panel.append(html('p', node.description));
+  if (node?.type === 'page' && mode !== 'page') panel.append(button('Open page view', () => openClient(node.ref, true), 'usage-action'));
+  if (node && frontendRoot(node.ref, nodes) && mode === 'architecture') panel.append(button('Open frontend', () => openClient(node.ref), 'usage-action'));
+  if (node && mode === 'frontend' && ['website', 'microfrontend', 'page'].includes(node.type) && !frontendData().visible.has(node.ref)) {
+    panel.append(button('Open separate frontend branch', () => openHosted(node.ref), 'usage-action'));
+  }
   if (projectUsage && isComponent(selected)) {
     const ref = selected;
     panel.append(button('Who uses this component?', () => showUsage(ref), 'usage-action'));
@@ -754,7 +846,11 @@ function renderGraph() {
 }
 
 function updateSelection() {
-  for (const [key, element] of shapes) element.setAttribute('aria-pressed', String(key === selected || key === relation));
+  const nearby = mode === 'frontend' && selected ? new Set((edgesByRef.get(selected) ?? []).flatMap(edge => [edge, edge.source, edge.target])) : new Set();
+  for (const [key, element] of shapes) {
+    element.setAttribute('aria-pressed', String(key === selected || key === relation || Boolean(relation?.id && key?.id === relation.id)));
+    element.classList.toggle('is-related', nearby.has(key));
+  }
 }
 
 function applyCamera() {
@@ -781,18 +877,177 @@ function graphPoint(event) {
   return new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.getScreenCTM().inverse());
 }
 
+function revealClientEdge(edge) {
+  for (const ref of [...ancestors(edge.source), ...ancestors(edge.target)]) settings().collapsed.delete(ref);
+  selectEdge(edge, false);
+  render();
+}
+
+function updateClientSelection() {
+  for (const control of get('frontend-panel').querySelectorAll('[data-client-ref], [data-client-edge]')) {
+    control.setAttribute('aria-pressed', String(control.dataset.clientRef === selected || Boolean(relation?.id && control.dataset.clientEdge === relation.id)));
+  }
+}
+
+function clientEdgeButton(edge) {
+  const operations = edge.operations?.map(operation => operation.name).join(', ');
+  const count = edge.evidenceIds ? ` · ${edge.evidenceIds.length} declarations` : '';
+  const control = button(`${edge.type} · ${nameOf(edge.target)}${operations ? ` · ${operations}` : ''}${count}`, () => selectEdge(edge));
+  control.title = `${edge.source} → ${edge.target}`;
+  if (edge.id) control.dataset.clientEdge = edge.id;
+  return control;
+}
+
+function renderPage(panel) {
+  const page = nodes.get(pageRef);
+  panel.append(html('p', page.description), html('p', page.owner, 'ref'));
+  const blocks = pageBlocks(pageRef, nodes, edgesByRef);
+  if (!blocks.length) panel.append(html('p', 'No functional blocks declared for this page.', 'empty'));
+  const grid = html('div', undefined, 'page-blocks');
+  for (const { node, edges } of blocks) {
+    const card = html('article', undefined, 'page-block');
+    const title = button(node.name, () => selectNode(node.ref));
+    title.dataset.clientRef = node.ref;
+    const heading = html('h3');
+    heading.append(title);
+    card.append(heading, html('p', node.description), html('p', node.owner ?? 'Owner unknown', 'ref'));
+    const relations = html('ul');
+    for (const edge of edges) {
+      const item = html('li');
+      item.append(clientEdgeButton(edge));
+      for (const operation of edge.operations ?? []) {
+        const fields = ['request', 'response'].flatMap(direction => (operation[direction]?.usedFields ?? []).map(field => `${direction}.${field}`));
+        item.append(html('p', fields.length ? `Used: ${fields.join(', ')}` : 'Used fields not declared'));
+      }
+      if (edge.type === 'calls' && !edge.operations?.length) item.append(html('p', 'Operation and fields not declared'));
+      relations.append(item);
+    }
+    if (edges.length > 4) {
+      const disclosure = html('details'); disclosure.open = true;
+      disclosure.append(html('summary', `${edges.length} connections`), relations); card.append(disclosure);
+    } else card.append(relations);
+    grid.append(card);
+  }
+  panel.append(grid);
+  const shell = nodes.get(clientRoot)?.type === 'website' ? clientRoot : undefined;
+  const shared = (edgesByRef.get(shell) ?? []).filter(edge => edge.source === shell && edge.type === 'uses');
+  if (shared.length) detail(panel, 'Application shell dependencies').append(...shared.map(clientEdgeButton));
+}
+
+function renderFrontend(panel) {
+  const roots = frontendRoots(nodes);
+  const controls = html('div', undefined, 'client-controls');
+  const choose = html('select');
+  choose.setAttribute('aria-label', 'Frontend root');
+  const options = [...roots];
+  if (clientRoot && !options.some(node => node.ref === clientRoot)) options.push(nodes.get(clientRoot));
+  choose.append(html('option', 'Choose an application'));
+  choose.options[0].value = '';
+  for (const root of options) {
+    const option = html('option', `${root.name} · ${root.ref}`);
+    option.value = root.ref;
+    choose.append(option);
+  }
+  choose.value = clientRoot ?? '';
+  choose.addEventListener('change', () => choose.value && (frontendRoot(choose.value, nodes) === choose.value ? openClient(choose.value) : openHosted(choose.value)));
+  controls.append(choose);
+  panel.append(controls);
+  if (!clientRoot) {
+    panel.append(html('p', roots.length ? 'Select an application, microfrontend or page.' : 'No website, microfrontend or page in this manifest.', 'empty'));
+    return;
+  }
+  const prefs = settings();
+  const data = frontendData();
+  const rerender = () => { prefs.scroll = panel.scrollTop; prefs.camera = undefined; render(); };
+  controls.append(button('Expand all', () => { prefs.collapsed.clear(); rerender(); }));
+  controls.append(button('Collapse groups', () => { prefs.collapsed = new Set(data.rows.filter(row => row.branch && row.node.ref !== clientRoot).map(row => row.node.ref)); rerender(); }));
+  controls.append(button(prefs.diagram ? 'Show list' : 'Show diagram', () => {
+    rememberPosition(); prefs.diagram = !prefs.diagram; render(); get('view-title').focus();
+  }));
+  const layer = html('select');
+  layer.setAttribute('aria-label', 'Frontend dependencies');
+  for (const [value, label] of [['all', 'All dependencies'], ['shared', 'Shared dependencies'], ['contracts', 'API and event connections'], ['infrastructure', 'Infrastructure']]) {
+    const option = html('option', label); option.value = value; layer.append(option);
+  }
+  layer.value = prefs.layer;
+  layer.addEventListener('change', () => { prefs.layer = layer.value; rerender(); });
+  controls.append(layer);
+  if (prefs.diagram) return;
+  const groups = html('div', undefined, 'client-groups');
+  const tree = detail(groups, 'Logical composition');
+  for (const { node, depth, branch } of data.rows) {
+    const row = html('div', undefined, 'client-row');
+    row.classList.add(`depth-${Math.min(depth, 4)}`);
+    if (branch) {
+      const toggle = button(prefs.collapsed.has(node.ref) ? '+' : '−', () => {
+        if (prefs.collapsed.has(node.ref)) prefs.collapsed.delete(node.ref); else prefs.collapsed.add(node.ref);
+        rerender();
+        [...panel.querySelectorAll('[data-branch]')].find(control => control.dataset.branch === node.ref)?.focus();
+      });
+      toggle.dataset.branch = node.ref;
+      toggle.setAttribute('aria-expanded', String(!prefs.collapsed.has(node.ref)));
+      toggle.setAttribute('aria-label', `Toggle ${node.name}`);
+      row.append(toggle);
+    }
+    const select = button(node.name, () => selectNode(node.ref));
+    select.title = node.ref; select.dataset.clientRef = node.ref;
+    row.append(select, html('small', node.type));
+    if (node.type === 'page') row.append(button('Open page view', () => openClient(node.ref, true)));
+    tree.append(row);
+  }
+  if (data.visible.size > data.rows.length) tree.append(html('p', `${data.visible.size - data.rows.length} components hidden in collapsed branches.`, 'empty'));
+  const relations = html('div');
+  for (const [kind, label] of [['structure', 'Hosted branches'], ['shared', 'Shared state and libraries'], ['infrastructure', 'Other dependencies'], ['contracts', 'Contracts and providers']]) {
+    const edges = data.edges.filter(edge => edge.type !== 'part-of' && layerOf(edge, nodes.get(edge.target)) === kind);
+    if (!edges.length) continue;
+    const group = detail(relations, label);
+    const list = html('ul');
+    for (const edge of edges) {
+      const item = html('li');
+      const source = button(nameOf(edge.source), () => selectNode(edge.source)); source.dataset.clientRef = edge.source;
+      item.append(source, clientEdgeButton(edge));
+      if (edge.type === 'hosts' && !data.visible.has(edge.target) && frontendRoot(edge.target, nodes)) item.append(button('Open branch', () => openHosted(edge.target)));
+      if (isMissing(edge.target)) item.append(html('small', 'Unresolved'));
+      list.append(item);
+    }
+    group.append(list);
+  }
+  groups.append(relations);
+  panel.append(groups);
+}
+
 function render() {
-  get('graph').toggleAttribute('hidden', !model.loaded);
-  get('canvas-controls').hidden = !model.loaded;
+  const client = !usageRef && mode !== 'architecture';
+  const diagram = client && mode === 'frontend' && clientRoot && settings().diagram;
+  const panel = get('frontend-panel');
+  panel.hidden = !client;
+  panel.classList.toggle('client-diagram', Boolean(diagram));
+  panel.replaceChildren();
+  const graphVisible = model.loaded && (!client || diagram);
+  get('graph').toggleAttribute('hidden', !graphVisible);
+  get('canvas-controls').hidden = !graphVisible;
+  get('legend').hidden = client && !diagram;
   renderNavigator();
   renderBreadcrumbs();
-  renderGraph();
+  if (client) {
+    if (mode === 'page') renderPage(panel); else renderFrontend(panel);
+    if (mode === 'frontend' && clientRoot && !diagram) panel.scrollTop = settings().scroll;
+    updateClientSelection();
+  }
+  if (!client || diagram) {
+    renderGraph();
+    const saved = diagram ? settings().camera : !usageRef && architectureCamera?.scope === scope ? architectureCamera.camera : undefined;
+    if (saved) { camera = { ...saved }; applyCamera(); }
+  } else get('graph-status').textContent = '';
   renderInspector();
 }
 
 function installCatalog(catalog) {
   closeStep();
   model = catalog;
+  clientSettings = new Map();
+  architectureCamera = undefined;
+  usageReturn = undefined;
   scenario = null;
   checks = null;
   nodes = new Map(model.nodes.map(node => [node.ref, node]));
@@ -810,6 +1065,8 @@ function installCatalog(catalog) {
   get('catalog-count').textContent = model.loaded ? `${model.nodes.length} entities` : '';
   renderScenarios();
   currentLocation();
+  get('architecture-mode').disabled = false;
+  get('frontend-mode').disabled = false;
 }
 
 get('open-catalog').addEventListener('click', () => get('catalog-file').click());
@@ -842,6 +1099,8 @@ get('catalog-file').addEventListener('change', async event => {
 });
 
 get('search').addEventListener('input', () => { if (model) renderNavigator(); });
+get('architecture-mode').addEventListener('click', () => openScope(scope));
+get('frontend-mode').addEventListener('click', () => openClient(selected ?? scope ?? clientRoot));
 get('open-step').addEventListener('click', openStep);
 get('close-usage').addEventListener('click', () => showUsage(null));
 get('close-step').addEventListener('click', () => closeStep(true));
@@ -870,7 +1129,7 @@ svg.addEventListener('pointermove', event => {
   applyCamera();
 });
 svg.addEventListener('lostpointercapture', () => { drag = null; svg.classList.remove('is-panning'); });
-mobile.addEventListener('change', () => { if (model) renderGraph(); });
+mobile.addEventListener('change', () => { if (model) render(); });
 addEventListener('popstate', () => { if (model) currentLocation(); });
 addEventListener('hashchange', () => { if (model) currentLocation(); });
 

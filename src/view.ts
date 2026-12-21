@@ -14,6 +14,7 @@ const routes = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/layout.js', ['layout.js', 'text/javascript; charset=utf-8']],
   ['/usage.js', ['usage.js', 'text/javascript; charset=utf-8']],
+  ['/frontend.js', ['frontend.js', 'text/javascript; charset=utf-8']],
   ['/webmcp.js', ['webmcp.js', 'text/javascript; charset=utf-8']],
 ]);
 

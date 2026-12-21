@@ -17,3 +17,16 @@ Revision: `Expand Cedar CRM as a client architecture case study`.
 | A3 | PASS | Same test: browser/Node parity for combined and workspace, duplicate/provider/cycle rejection, TTL and policies. `npm run demo` generated the Commerce catalog and drift report. |
 
 Stage gates: `npm run verify` (211 tests), `npm run test:package`, `npm run demo:crm`, `npm run demo`, `git diff --check` passed. The examples describe declarations, not deployed behavior.
+
+## 2. Frontend and Page views
+
+Revision: `Add frontend and page views over declared relationships`. Stage 1 remote: `1ccea8fdf2072cdcda882874d57611047e7c0a86`.
+
+| ID | Status | Reproduction and result |
+| --- | --- | --- |
+| B1 | PASS | [Frontend route](../../scripts/check-explorer-browser.mjs): 20 visible tree entries; collapse both desks, inspect original declarations, expand. [Projection test](../../tests/frontend.test.mjs) verifies no parent self-call and retains both providers. |
+| B2 | PASS | Browser route: both page views, operation details, service Usage, selected-customer Storage and history. State access follows reads/writes, not shares-state. |
+| B3 | PASS | Commerce and an independent fixture passed in Node/static: two same-name sites with distinct refs, separate empty page, external hosts without containment, both providers, and backend-only empty state. |
+| B4 | PASS | Static and Node at 1440x900, 390x844, 780 and 781 px: keyboard branch toggle, Back, legacy fragment, Fit/zoom/pan and no document overflow. No Figma reference supplied; no Figma alignment claim. |
+
+`npm run verify` (212 tests), `npm run test:package`, `npm run demo:crm` and browser routes in installed Edge passed. Run `COMMERCE_CATALOG=<commerce-combined> BROWSER_CHANNEL=msedge node scripts/check-explorer-browser.mjs <static-url> <node-url>` with Playwright already installed, or point `PLAYWRIGHT_MODULE` to an existing Playwright module entry point.
