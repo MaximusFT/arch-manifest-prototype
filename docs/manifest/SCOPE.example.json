@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "roots": [],
+  "repositories": [],
+  "exclude": [],
+  "artifactDirectory": null,
+  "mode": "inventory",
+  "allowClone": false,
+  "allowCIChanges": false,
+  "allowAgentExecution": false,
+  "batchSize": 3
+}
