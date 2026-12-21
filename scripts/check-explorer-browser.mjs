@@ -55,14 +55,15 @@ export async function frontendRoute(page, url) {
 
 export async function frontendImports(page, url, commercePath) {
   await page.goto(url);
-  await page.locator('#open-catalog').waitFor();
+  await page.locator('#open-catalog:enabled').waitFor();
   const input = page.locator('#catalog-file');
   const nav = page.locator('#components');
   const panel = page.locator('#frontend-panel');
   const load = async text => {
     await input.setInputFiles({ name: 'catalog.yaml', mimeType: 'application/yaml', buffer: Buffer.from(text) });
     await page.waitForFunction(() => !document.querySelector('#open-catalog').disabled);
-    assert.equal(await page.locator('#catalog-error').isVisible(), false);
+    const error = page.locator('#catalog-error');
+    assert.equal(await error.isVisible(), false, await error.textContent());
     await page.locator('#frontend-mode').click();
   };
   const architecture = { version: '0.1', provenance: 'declared', source: { path: 'catalog.yaml', line: 1 } };
@@ -102,15 +103,111 @@ export async function frontendImports(page, url, commercePath) {
   await nav.getByRole('button', { name: 'backend' }).waitFor();
 }
 
+export async function researchRoute(page, url, staticUrl) {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+    await page.goto(url);
+    const inspector = page.locator('#inspector');
+    const journeys = page.locator('#scenario-nav');
+    await page.locator('#frontend-mode').click();
+    for (const [name, steps, message] of [['Open customer profile', 8, 'When the recent purchases block is opened'], ['Create order', 17, 'Only when notifications are enabled'], ['Sync external account', 4, 'External access and retention are not supplied']]) {
+      await journeys.getByRole('button', { name, exact: true }).click();
+      assert.ok(await inspector.getByRole('button', { name: 'Previous' }).isDisabled());
+      await inspector.getByRole('button', { name: 'Next' }).click();
+      await inspector.getByText(`Documented sequence · Step 2 of ${steps}`).waitFor();
+      await inspector.getByRole('combobox', { name: 'Journey step' }).selectOption(String(steps - 1));
+      await inspector.getByText(`Condition: ${message}`).waitFor();
+      assert.ok(await inspector.getByRole('button', { name: 'Next' }).isDisabled());
+      const other = await page.context().newPage();
+      await other.goto(page.url());
+      await other.locator('#inspector').getByText(`Condition: ${message}`).waitFor();
+      await other.close();
+      await inspector.getByRole('button', { name: 'Restart' }).click();
+      await inspector.getByRole('button', { name: 'Exit journey' }).click();
+      await page.locator('#view-title').getByText(/Frontend/).waitFor();
+    }
+    const search = page.getByRole('searchbox', { name: 'Search catalog' });
+    for (const term of ['tier', 'GetCustomer', 'order-db', 'group:demo/orders-ui', 'discount-preview']) {
+      await search.fill(term);
+      assert.ok(await page.locator('.search-results .detail-group').count(), term);
+    }
+    await search.fill('tier');
+    await page.locator('.search-results').getByRole('button', { name: /tier · response · usedFields · GetCustomer · api:demo\/customer-api · component:demo\/discount-preview/ }).click();
+    await inspector.getByText('GetCustomer', { exact: true }).waitFor();
+    const tools = page.locator('#research-tools');
+    await tools.getByText('Filters', { exact: true }).click();
+    await tools.locator('[data-filter=owner]').selectOption('group:demo/workspace');
+    await tools.locator('[data-filter=edgeType]').selectOption('writes');
+    await tools.locator('[data-filter=depth]').selectOption('2');
+    await page.getByRole('button', { name: 'Reset search and filters' }).waitFor();
+    await page.goBack();
+    assert.equal(await tools.locator('[data-filter=depth]').inputValue(), '');
+    await page.goForward();
+    assert.equal(await tools.locator('[data-filter=depth]').inputValue(), '2');
+    await tools.getByRole('button', { name: 'Reset all' }).click();
+    await tools.getByText('View links and bookmarks').click();
+    const viewName = tools.getByRole('textbox', { name: 'View name' });
+    await viewName.fill('My view');
+    await tools.getByRole('button', { name: 'Save view' }).click();
+    const saved = page.url();
+    await viewName.fill('Renamed');
+    await tools.getByRole('button', { name: 'Rename' }).click();
+    await tools.getByRole('button', { name: 'Renamed' }).click();
+    assert.equal(page.url(), saved);
+    await tools.getByRole('button', { name: 'Delete' }).click();
+    await tools.getByText('No saved views for this catalog version.').waitFor();
+  }
+  if (staticUrl) {
+    await page.goto(staticUrl);
+    await page.getByRole('button', { name: 'Open journeys JSON' }).waitFor();
+    const corrupt = page.locator('#journey-file');
+    await corrupt.setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{') });
+    await page.locator('#scenario-nav .catalog-error').waitFor();
+    const catalog = page.locator('#catalog-file');
+    await catalog.setInputFiles({ name: 'invalid.yaml', mimeType: 'application/yaml', buffer: Buffer.from('invalid') });
+    await page.locator('#catalog-error').waitFor();
+    await page.locator('#scenario-nav').getByRole('button', { name: 'Create order' }).waitFor();
+    const response = await page.request.get(new URL('catalogs/workspace.yaml', staticUrl).href);
+    await catalog.setInputFiles({ name: 'workspace.yaml', mimeType: 'application/yaml', buffer: await response.body() });
+    await page.getByText('No journeys attached.').waitFor();
+    assert.equal(await page.locator('#scenario-nav').getByRole('button', { name: 'Create order' }).count(), 0);
+    await page.goto(`${staticUrl}?manifest=`);
+    await page.getByRole('heading', { name: 'No manifest open' }).waitFor();
+    const bundle = await page.request.get(new URL('journeys.json', staticUrl).href);
+    const bytes = await bundle.body();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route('**/journeys.json', async route => { await gate; await route.fulfill({ contentType: 'application/json', body: bytes }); });
+    await page.goto(staticUrl);
+    await page.locator('#open-catalog:enabled').waitFor();
+    await catalog.setInputFiles({ name: 'workspace.yaml', mimeType: 'application/yaml', buffer: await response.body() });
+    await page.waitForFunction(() => !document.querySelector('#open-catalog').disabled && !document.querySelector('#components').textContent.includes('customer-service'));
+    assert.equal(await page.locator('#catalog-error').isVisible(), false);
+    const completed = page.waitForResponse('**/journeys.json');
+    release();
+    await (await completed).finished();
+    await page.getByText('No journeys attached.').waitFor();
+    await page.unroute('**/journeys.json');
+    const blocked = await page.context().newPage();
+    await blocked.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('Unavailable'); } }));
+    await blocked.goto(staticUrl);
+    await blocked.getByText('View links and bookmarks').click();
+    await blocked.getByText('Storage unavailable. Views are kept in this tab only.').waitFor();
+    await blocked.close();
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
   const browser = await chromium.launch(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {});
   try {
     for (const url of process.argv.slice(2)) {
-      const page = await browser.newPage();
+      const context = await browser.newContext();
+      const page = await context.newPage();
       await frontendRoute(page, url);
       await frontendImports(page, url, process.env.COMMERCE_CATALOG);
-      await page.close();
+      if (process.env.EXPLORER_RESEARCH) await researchRoute(page, url, url.includes('/explorer-') ? url : undefined);
+      await context.close();
       console.log(`Frontend route passed: ${url}`);
     }
   } finally { await browser.close(); }

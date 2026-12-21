@@ -26,7 +26,7 @@ export async function parse(text) {
   return { loaded: true, ...viewerModel(projectExplorer(merged), edge => ids.get(edge)) };
 }
 
-export async function open(path, location) {
+export async function open(path, location, includeText = false) {
   if (!/^(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.ya?ml$/.test(path)) {
     throw new Error('Startup manifest must be a relative YAML path on this site.');
   }
@@ -46,5 +46,7 @@ export async function open(path, location) {
     }
     text += decoder.decode(value, { stream: true });
   }
-  return parse(text + decoder.decode());
+  text += decoder.decode();
+  const model = await parse(text);
+  return includeText ? { model, text } : model;
 }

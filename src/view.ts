@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { Ajv } from 'ajv';
@@ -15,6 +16,7 @@ const routes = new Map([
   ['/layout.js', ['layout.js', 'text/javascript; charset=utf-8']],
   ['/usage.js', ['usage.js', 'text/javascript; charset=utf-8']],
   ['/frontend.js', ['frontend.js', 'text/javascript; charset=utf-8']],
+  ['/research.js', ['research.js', 'text/javascript; charset=utf-8']],
   ['/webmcp.js', ['webmcp.js', 'text/javascript; charset=utf-8']],
 ]);
 
@@ -49,6 +51,7 @@ export async function startViewer(inputs: readonly unknown[], port = 4173, snaps
       loaded,
       preview: source ? preview : undefined,
       snapshot: source ? querySnapshot(source, 'get_snapshot', {}) : undefined,
+      journeys: source?.scenarios.map(entry => querySnapshot(source, 'get_scenario', { id: entry.id })),
       tools: source && webmcp ? queryTools : undefined,
       nodes: base.nodes.map(({ ref, ...node }) => ({
         ref, ...node,
@@ -89,9 +92,10 @@ export async function startViewer(inputs: readonly unknown[], port = 4173, snaps
           }
           chunks.push(chunk);
         }
-        const catalog = await parseCatalogYaml(Buffer.concat(chunks).toString('utf8'));
+        const bytes = Buffer.concat(chunks);
+        const catalog = await parseCatalogYaml(bytes.toString('utf8'));
         const model = await buildExplorer([catalog]);
-        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(project(model, true)));
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ...project(model, true), catalogId: createHash('sha256').update(bytes).digest('hex') }));
       } catch {
         response.writeHead(400).end('Invalid architecture catalog. Choose a generated YAML manifest.');
       }

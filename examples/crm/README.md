@@ -32,6 +32,8 @@ Open `http://127.0.0.1:4180/cedar-site/`. The output path must be new. For GitHu
 - By default the static viewer opens `combined.yaml`. Use `?manifest=catalogs/workspace.yaml` for another YAML served under the same site directory, or `?manifest=` for a blank start. Change the generated `default-manifest` meta value when configuring a different default for a static site.
 - **Open manifest** replaces the graph for this tab. In static mode the file is parsed in the browser, not uploaded. A reload restores the configured startup file. The static validator checks the generated catalog profile and shared graph constraints; the Node CLI additionally runs Backstage validators.
 - For the Node viewer, start empty with `npm run --silent arch -- view` or preload a file with `npm run --silent arch -- view .demo/cedar-site/combined.yaml`. To merge three inputs yourself: `npm run --silent arch -- merge examples/crm/workspace.yaml examples/crm/core.yaml examples/crm/integrations.yaml`.
+- For the same three checked journeys in Node, launch `npm run --silent arch -- view --snapshot .demo/cedar-site/snapshot.json`. The build reads [the authored scenarios](journeys.mjs), resolves every step against the catalogs, and emits `journeys.json` for the exact bundled YAML bytes. A manual replacement clears journeys. A matching standalone sidecar can be opened explicitly in the viewer.
+- Start at **Frontend**, open a page, or use **Journeys** to walk a documented sequence. Find `tier`, a contract, an owner or an operation with catalog search. Saved views store the selection and filters locally for the current catalog version, not the catalog itself.
 
 ## Try These Cases
 
@@ -55,8 +57,8 @@ For `api:demo/customer-api / GetCustomer / response.tier`, declared users are `c
 
 ## Backlog
 
-- Show an ordered journey across components, with branching and field mappings only when explicitly declared.
+- Extend documented journeys with branches and field mappings only when explicitly declared.
 - Add optional typed payloads for resource reads/writes and per-event schemas extracted from contracts; a category is not a field list.
 - Add first-class trust boundaries and data classifications. Do not infer effective authorization or encryption from ownership or a storage arrow.
-- Add a static snapshot mode for scenario sidecars, checks, and agent tools. This demo ships only the generated YAML viewer; local CLI snapshot features still require the Node entry point.
+- Extend the static journey sidecar with snapshot checks and agent tools. Those features still require the Node entry point.
 - Add a Pages release workflow after choosing the publication target. This work builds the artifact but does not enable or deploy Pages.

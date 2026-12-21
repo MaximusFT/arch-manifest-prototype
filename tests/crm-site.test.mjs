@@ -9,7 +9,9 @@ import { buildCrmSite } from '../scripts/build-crm-site.mjs';
 import { mergeCatalogs } from '../src/catalog.ts';
 import { buildExplorer } from '../src/explore.ts';
 import { viewerModel } from '../src/projection.ts';
-import { edgeId } from '../src/snapshot.ts';
+import { querySnapshot } from '../src/queries.ts';
+import { edgeId, loadSnapshot } from '../src/snapshot.ts';
+import { fingerprint, searchCatalog, searchIndex, validateJourneys, viewStore } from '../viewer/research.js';
 import { parseCatalogYaml } from '../src/yaml.ts';
 
 test('CRM build preloads combined YAML and shares projection with the Node viewer', async context => {
@@ -67,6 +69,33 @@ test('CRM build preloads combined YAML and shares projection with the Node viewe
   const withSpec = (name, fields) => parsed.map(entity => stringify(entity.metadata.name === name ? { ...entity, spec: { ...entity.spec, ...fields } } : entity)).join('---\n');
   await assert.rejects(parse(withSpec('pricing-service', { providesApis: ['api:demo/invalid-provider'] })), /provid|API/i);
   await assert.rejects(parse(withSpec('agent-console', { subcomponentOf: 'component:demo/navigation' })), /cycle/i);
+  const snapshot = await loadSnapshot(join(root, 'snapshot.json'));
+  const model = await parse(combined);
+  const nodeMap = new Map(model.nodes.map(node => [node.ref, node]));
+  const edgeMap = new Map(model.edges.map(edge => [edge.id, edge]));
+  const bundle = JSON.parse(await read('journeys.json'));
+  const catalogId = await fingerprint(combined);
+  const journeys = validateJourneys(bundle, catalogId, nodeMap, edgeMap);
+  for (const journey of journeys) {
+    const node = querySnapshot(snapshot, 'get_scenario', { id: journey.id });
+    const steps = entry => entry.steps.map(step => [step.title, step.edge.id, step.condition, step.operation]);
+    assert.deepEqual(steps(journey), steps(node));
+  }
+  assert.equal(journeys.length, 3);
+  assert.throws(() => validateJourneys(bundle, 'different-version', nodeMap, edgeMap), /do not match/);
+  const invalidStep = structuredClone(bundle);
+  invalidStep.scenarios[0].steps[0].edgeId = 'edge-unknown';
+  assert.throws(() => validateJourneys(invalidStep, catalogId, nodeMap, edgeMap), /unknown declaration/);
+  const index = searchIndex(model.nodes, model.edges);
+  assert.equal(searchCatalog(index, 'TIER').hits.filter(hit => hit.group === 'Field' && hit.label.includes('response · usedFields')).length, 3);
+  assert.ok(searchCatalog(index, 'getcustomer').hits.some(hit => hit.group === 'Operation'));
+  assert.ok(searchCatalog(index, 'order-db').hits.some(hit => hit.group === 'Resource'));
+  assert.ok(searchCatalog(index, 'group:demo/orders-ui').hits.some(hit => hit.ref === 'component:demo/discount-preview'));
+  assert.equal(searchCatalog(index, 'TIER', () => false).hidden, searchCatalog(index, 'TIER').total);
+  const unavailable = viewStore(catalogId, { getItem() { throw Error('denied'); } });
+  unavailable.write([{ name: 'Example', fragment: '#mode=frontend' }]);
+  assert.equal(unavailable.volatile, true);
+  assert.equal(unavailable.entries.length, 1);
   for (const path of ['../catalog.yaml', '//example.test/catalog.yaml', 'https://example.test/catalog.yaml']) {
     await assert.rejects(open(path, 'https://example.test/project/'), /relative YAML path/);
   }

@@ -1,5 +1,6 @@
 import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -7,15 +8,20 @@ import { Ajv } from 'ajv';
 import standalone from 'ajv/dist/standalone/index.js';
 import ts from 'typescript';
 import { mergeCatalogs } from '../src/catalog.ts';
+import { edgeId, loadSnapshot } from '../src/snapshot.ts';
 import { encodeCatalogYaml, parseCatalogYaml, writeGeneratedCatalog } from '../src/yaml.ts';
+import { scenarios } from '../examples/crm/journeys.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
 const text = file => readFile(file, 'utf8');
+const digest = value => createHash('sha256').update(value).digest('hex');
+const cedarRevision = '1ccea8fdf2072cdcda882874d57611047e7c0a86';
 
 export async function buildCrmSite(output) {
   const example = join(project, 'examples/crm');
-  const sources = await Promise.all(['workspace', 'core', 'integrations'].map(name => text(join(example, `${name}.yaml`))));
+  const repositories = ['workspace', 'core', 'integrations'];
+  const sources = await Promise.all(repositories.map(name => text(join(example, `${name}.yaml`))));
   const { entities } = await mergeCatalogs(await Promise.all(sources.map(source => parseCatalogYaml(source))));
   const ajv = new Ajv({ strict: false, code: { source: true, esm: true } });
   const compiled = standalone(ajv, ajv.compile(JSON.parse(await text(join(project, 'catalog.schema.json')))));
@@ -47,9 +53,16 @@ export async function buildCrmSite(output) {
     cp(join(project, 'catalog.schema.json'), join(output, 'catalog.schema.json')),
     writeGeneratedCatalog(join(output, 'combined.yaml'), await encodeCatalogYaml(entities)),
     writeFile(join(output, 'index.html'), (await text(join(project, 'viewer/index.html')))
-      .replace('  <title>Architecture Explorer</title>', '  <title>Cedar CRM | Architecture Explorer</title>\n  <meta name="default-manifest" content="combined.yaml">')
+      .replace('  <title>Architecture Explorer</title>', '  <title>Cedar CRM | Architecture Explorer</title>\n  <meta name="default-manifest" content="combined.yaml">\n  <meta name="default-journeys" content="journeys.json">')
       .replace('<h1>Architecture Explorer</h1>', '<h1>Cedar CRM</h1>')),
   ]);
+  const snapshotPath = join(output, 'snapshot.json');
+  await writeFile(snapshotPath, JSON.stringify({ version: '0.1', scenarios, inputs: repositories.map((repository, index) => ({
+    file: `catalogs/${repository}.yaml`, repository, workingTree: false, revision: cedarRevision, sha256: digest(sources[index]),
+  })) }, null, 2));
+  const snapshot = await loadSnapshot(snapshotPath);
+  await writeFile(join(output, 'journeys.json'), JSON.stringify({ version: '0.1', catalogId: digest(await text(join(output, 'combined.yaml'))),
+    scenarios: snapshot.scenarios.map(entry => ({ ...entry, steps: entry.steps.map(({ edge, ...rest }) => ({ ...rest, edgeId: edgeId(edge) })) })) }, null, 2));
   return output;
 }
 

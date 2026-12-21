@@ -182,6 +182,18 @@ h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
 .page-block p { font-size: 12px; margin: 5px 0; }
 .graph-node.is-related .node-body { stroke: var(--blue); }
 .graph-edge.is-related .edge-path { stroke-width: 2.7; }
+.graph-node.is-context .node-body { stroke-dasharray: 3 3; }
+#research-tools { display: grid; gap: 5px; margin-bottom: 8px; font-size: 12px; }
+#research-tools details { padding: 5px 0; border-bottom: 1px solid var(--line); }
+#research-tools summary, .scenario-detail select { cursor: pointer; }
+#research-tools label { display: grid; margin-top: 6px; }
+#research-tools input, #research-tools select, .scenario-detail select { max-width: 100%; min-width: 0; font: inherit; }
+.search-results { width: 100%; min-width: 0; }
+.search-results .detail-group { display: grid; border-bottom: 1px solid var(--line); }
+.search-results h4 { margin: 6px 0; }
+.result-path { color: var(--muted); padding: 0 4px 5px; font-size: 11px; }
+.scenario-detail select { margin-bottom: 7px; }
+.scenario-detail button:disabled { opacity: .55; cursor: default; }
 
 @media (max-width: 1100px) {
   .workspace { grid-template-columns: 182px minmax(0, 1fr) 250px; }
