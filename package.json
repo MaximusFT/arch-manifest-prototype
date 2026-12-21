@@ -28,6 +28,7 @@
     "evidence.schema.json",
     "README.md",
     ".agents/skills",
+    "docs/manifest/MAINTENANCE.md",
     "examples"
   ],
   "scripts": {

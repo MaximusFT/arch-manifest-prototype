@@ -19,4 +19,8 @@ Use the repository's installed `arch` command and its declared configuration. Do
 6. Compare the base and changed catalogs with `arch diff <base.yaml> <next.yaml>`. Review new/removed dependencies, API changes, source-only moves, duplicate ownership and unresolved references. `arch graph <catalog.yaml>` can export a Mermaid overview; it does not prove deployment behavior.
 7. Report evidence, uncertainties and remaining unsupported relations. Ask the owner about unresolved product/runtime decisions instead of making facts up. Keep generated output deterministic and preserve hand-written catalog-info.yaml.
 
+## Alongside a code change
+
+If explicit local bindings exist, run `arch audit --root <repo> --base <full-sha> --worktree --json` before completion. Read the cited code and verify declarations against exact operation and field paths. Run `arch maintain` with the same base and worktree flags to preview managed edits; use `--apply --expected <checkout-head-sha>` only when authorized and when the complete proposed change is unambiguous. For other findings, update only verified declarations or explain gaps. Run extract, check, the strict audit, diff and application tests. Report only the authorized evidence; do not trigger publication, deployment or merge.
+
 For non-TS/JS repositories, declarations may live entirely in `arch.config.yaml` entities; do not claim source-comment extraction for unsupported languages. Install this skill into the target repository's `.agents/skills/architecture-catalog/` explicitly; shipping it inside an npm package does not automatically enable agent discovery in other repositories.

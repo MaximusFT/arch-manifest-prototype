@@ -2,6 +2,9 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { audit } from './audit.ts';
+import { maintain } from './maintenance.ts';
+import { integrate } from './integration.ts';
 import { diffCatalogs, mergeCatalogs } from './catalog.ts';
 import { analyzeDrift } from './drift.ts';
 import { catalogToMarkdown } from './explore.ts';
@@ -20,6 +23,9 @@ const usage = `Usage: arch <command> [options]
   init    --root <repo> --namespace <name> --application <name> --system <ref> --owner <ref>
   extract --root <repo> [--config arch.config.yaml]
   check   --root <repo> [--config arch.config.yaml]
+  audit   --root <repo> --base <sha> (--head <sha> | --worktree) [--bindings <file.json>] [--strict] [--json]
+  maintain --root <repo> --base <sha> --worktree [--bindings <file.json>] [--apply --expected <sha>]
+  integration <preview|install|remove> --root <repo>
   diff    <before.yaml> <after.yaml> [--root <directory>]
   drift   <catalog.yaml>... --evidence <file.json> [--root <directory>]
   merge   <catalog.yaml>... [--root <directory>] [--output <file.yaml>]
@@ -60,6 +66,8 @@ export async function runCli(args: string[], output: ConsoleOutput = {
         evidence: { type: 'string' }, port: { type: 'string' }, snapshot: { type: 'string' },
         tool: { type: 'string' }, args: { type: 'string' }, webmcp: { type: 'boolean' }, preview: { type: 'string' },
         namespace: { type: 'string' }, application: { type: 'string' }, system: { type: 'string' }, owner: { type: 'string' },
+        base: { type: 'string' }, head: { type: 'string' }, worktree: { type: 'boolean' }, bindings: { type: 'string' }, strict: { type: 'boolean' }, json: { type: 'boolean' },
+        apply: { type: 'boolean' }, expected: { type: 'string' },
       },
     });
     if (values.help || !positionals.length) {
@@ -67,7 +75,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       return 0;
     }
     const [command, ...files] = positionals;
-    if (!['init', 'extract', 'check', 'diff', 'drift', 'merge', 'graph', 'explore', 'view', 'query', 'mcp'].includes(command)) throw new Error(`Unknown command: ${command}`);
+    if (!['init', 'extract', 'check', 'audit', 'maintain', 'integration', 'diff', 'drift', 'merge', 'graph', 'explore', 'view', 'query', 'mcp'].includes(command)) throw new Error(`Unknown command: ${command}`);
     if (values.snapshot !== undefined && (!['view', 'query', 'mcp'].includes(command) || files.length || !values.snapshot)) throw new Error('--snapshot replaces catalog files for view, query or mcp');
     if (values.webmcp && (command !== 'view' || !values.snapshot)) throw new Error('--webmcp requires view with --snapshot');
     if (values.preview !== undefined && (command !== 'view' || !values.snapshot || !values.preview)) throw new Error('--preview requires view with --snapshot');
@@ -76,12 +84,18 @@ export async function runCli(args: string[], output: ConsoleOutput = {
     if (values.port !== undefined && (command !== 'view' || !/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535)) {
       throw new Error('--port is only valid for view and must be an integer from 0 to 65535');
     }
-    if (values.config && !['extract', 'check'].includes(command)) throw new Error('--config is only valid for extract/check');
+    if (values.config && !['extract', 'check', 'audit', 'maintain'].includes(command)) throw new Error('--config is only valid for extract/check/audit/maintain');
     if (values.output && command !== 'merge') throw new Error('--output is only valid for merge; extract uses config.output');
     if (command !== 'init' && [values.namespace, values.application, values.system, values.owner].some(value => value !== undefined)) {
       throw new Error('--namespace/--application/--system/--owner are only valid for init');
     }
     const root = await realpath(values.root ?? process.cwd());
+    if (command === 'integration') {
+      const [mode] = files;
+      if (files.length !== 1 || (mode !== 'preview' && mode !== 'install' && mode !== 'remove')) throw new Error('Choose integration preview, install or remove');
+      output.stdout(`${JSON.stringify(await integrate(root, mode), null, 2)}\n`);
+      return 0;
+    }
     if (command === 'mcp') {
       if (!values.snapshot || files.length) throw new Error('mcp requires --snapshot without positional files');
       await serveMcp(await loadSnapshot(resolve(root, values.snapshot)), process.stdin, output.stdout);
@@ -110,7 +124,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       output.stdout(`created: arch.config.yaml\nAdd @arch component ${config.application.split('/').at(-1)} <type> -- <description> at the application entry point, then run extract.\n`);
       return 0;
     }
-    if (command === 'extract' || command === 'check') {
+    if (['extract', 'check', 'audit', 'maintain'].includes(command)) {
       if (files.length) throw new Error(`${command} does not accept positional files`);
       const configLocation = await configFile(root, values.config ?? 'arch.config.yaml');
       const config = await parseConfigYaml(await readYamlFile(configLocation.path), configLocation.source, async (file, outputFile) => {
@@ -122,6 +136,14 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       });
       const destination = resolve(root, config.output);
       if (destination === configLocation.path) throw new Error('Generated output cannot replace the configuration');
+      if (command === 'audit' || command === 'maintain') {
+        if (!values.base) throw new Error(`${command} requires --base`);
+        if (command === 'maintain' && (!values.worktree || values.head || (values.apply && !values.expected))) throw new Error('maintain requires --worktree and --apply requires --expected');
+        const options = { ...values, base: values.base };
+        const result = command === 'audit' ? (await audit(root, config, options)).report : await maintain(root, config, configLocation.source, options);
+        output.stdout(`${JSON.stringify(result, null, 2)}\n`);
+        return values.strict && result.findings.some(finding => finding.status !== 'matched') ? 1 : 0;
+      }
       const catalog = await extractRepository(root, config, configLocation.source);
       const text = await encodeCatalogYaml(catalog);
       if (command === 'extract') {

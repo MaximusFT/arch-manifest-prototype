@@ -50,3 +50,15 @@ Revision: `Build Cedar CRM from independent TypeScript projects` (T2: `c5cd9e6`)
 | T3.4 | PASS | Edge Node/static route exercises Journey, Usage, Storage, Impact and partial inputs. Source snapshot verifies all steps; basket handoff has distinct read/write IDs; alternate build gets a different digest. |
 
 Reproduce with `npm run demo:crm:source` and the [source example instructions](../../examples/crm-source/README.md). Next: implement explicit local bindings and code-vs-declaration audit.
+
+## T4. Audit and maintenance
+
+Revision: `Audit mapped source changes and maintain managed declarations` (T3: `b05d157`). See the [agent and CI runbook](MAINTENANCE.md) and [executed mutation matrix](../../tests/manifest-maintenance.test.mjs).
+
+| ID | Status | Evidence and remaining scope |
+| --- | --- | --- |
+| T4.1 | PASS | On line-preserving source edits, `check` stayed green and strict audit returned 1 with an explicit ref/operation/field and source location. Missing base returned 2. |
+| T4.2 | NOT RUN | Tested automatic same-file field add/remove, nested destructuring, second operation, new other API/state, formatting-only and idempotent rerun. Last call removal and dynamic access are reported. Full acceptance matrix (including all move, two-module state and owner/policy cases) is not independently reproduced. |
+| T4.3 | NOT RUN | Executed deterministic maintenance and committed/worktree detection locally; unsupported, staged/untracked, lock contention and safe rollback demonstrated. The skill and CI procedure are packaged, not a hosted runner or an automatically invoked AI model. Shallow history and the full developer/CI rollout still require dedicated rehearsal. |
+
+Production audit is intentionally limited to explicit named local import bindings, literal selections and recognized AST use shapes. Ambiguity remains a review input. No model, third-party network, Git write, or CI mutation is performed by audit. Next: stage and verify the portable rollout bundle on synthetic Git repositories.
