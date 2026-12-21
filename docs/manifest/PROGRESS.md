@@ -1,0 +1,26 @@
+# Manifest Toolkit Delivery Log
+
+Branch: `codex/manifest-maintenance`. Starting main: `afb85fdac61178659ccdc0e0d7c50f02d4cebf5a`. Specification base: `61893cf`; the only difference is the five manifest specification files. The prior Explorer work, including subsequent fixes, is already on main. No company scope was supplied; no neighboring repositories were inspected.
+
+## T1. Baseline
+
+Node 24.22.3, npm 11.19.1. Before implementation: `arch --help`, `npm run verify` (220 tests, types and build), `npm run test:package`, `npm run demo`, `npm run demo:crm` and whitespace checks passed. Commerce: 13 entities; canonical `combined.yaml` SHA-256 `2c08a620a1b61c68fee299f6c974caf6bd3d510cb78acb5d33743eaf49ffee38`. The source-only catalog remains the truth for each shipped example. A future change to declaration coordinates must be justified separately from semantics.
+
+| ID | Status | Evidence and reproduction |
+| --- | --- | --- |
+| T1.1 | PASS | [Baseline test](../../tests/manifest-baseline.test.mjs) pins the full projection of the three hand-authored catalogs: 52 entities, 88 edges, eight bindings and only `api:demo/reporting-api` unresolved; the authored journeys are pinned separately. Commerce and the config-only path passed the package and baseline suite. |
+| T1.2 | PASS | Existing [extractor](../../tests/extract.test.mjs) and [CLI](../../tests/cli.test.mjs) tests pass before changes, covering legacy comment groups, references, native projection and `check` exit codes. |
+
+| Catalog value | Truth and validation | Main consumers |
+| --- | --- | --- |
+| Component identity, kind, type, description | Component line or native config; refs and Backstage schema | merge, search, Frontend, Page |
+| Owner, system, lifecycle | Explicit metadata or configured defaults; native schema and full refs | Inspector, filters, Impact grouping |
+| Containment and hosting | `subcomponentOf` vs. typed `hosts`; cycle validation for containment only | Explorer hierarchy vs. host arrows |
+| Typed relations and native fields | Comment/tag or native config; valid target kind and matching native projection | Overview, Usage, Storage, graph and diff CLI |
+| API definition and protocol | Authored API entity; provider requires local definition; protocol computed from type | bindings, Inspector, Impact |
+| Operation and messages | Authored lists; schema validation; absent means unknown | Inspector, exact field Impact and search |
+| Categories, policy and external | Authored tags or native architecture extension; schema and principal refs | Storage and boundary context; not effective rights |
+| Entity, relation and operation source | Relative file and one-based declaration line; schema and resolved file boundary | Inspector, export and source index |
+| Journey, coverage and runtime evidence | Separate authored sequence and supplied evidence, validated against the import | Snapshot, Runtime; no derived runtime order |
+
+Baseline extractor gaps: no operation/message/category/external tags, no native source blocks, config entities all anchored at line 1. Static analysis and maintenance are separate workflows, not implicit additions to extraction. Next: implement and test T2 against the existing 0.1 profile.
