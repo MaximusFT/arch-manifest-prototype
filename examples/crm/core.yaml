@@ -26,6 +26,7 @@ spec:
   owner: group:demo/core
   system: system:demo/cedar-crm
   providesApis: ['api:demo/order-api']
+  dependsOn: ['component:demo/place-order']
   architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 22 } }
 ---
 apiVersion: backstage.io/v1alpha1
@@ -43,7 +44,7 @@ spec:
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: core.yaml, line: 33 }
+    source: { path: core.yaml, line: 34 }
     interactions:
       - { type: calls, target: 'api:demo/customer-api', provenance: declared, description: Validate eligibility before placing the order }
       - { type: calls, target: 'api:demo/catalog-api', provenance: declared, description: Price the selected products }
@@ -63,7 +64,7 @@ spec:
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: core.yaml, line: 55 }
+    source: { path: core.yaml, line: 56 }
     interactions:
       - { type: reads, target: 'resource:demo/order-db', provenance: declared, dataCategories: [Promotion rules] }
 ---
@@ -80,7 +81,7 @@ spec:
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: core.yaml, line: 72 }
+    source: { path: core.yaml, line: 73 }
     interactions:
       - { type: reads, target: 'resource:demo/order-db', provenance: declared, dataCategories: [Order identifiers, Purchase totals] }
 ---
@@ -97,7 +98,7 @@ spec:
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: core.yaml, line: 89 }
+    source: { path: core.yaml, line: 90 }
     interactions:
       - { type: reads, target: 'resource:demo/catalog-cache', provenance: declared, dataCategories: [Product summary, List price] }
       - { type: writes, target: 'resource:demo/catalog-cache', provenance: declared, description: Cache summary after a miss, dataCategories: [Product summary, List price] }
@@ -115,12 +116,16 @@ spec:
     openapi: 3.0.3
     info: {title: Customer API, version: '1.0'}
     paths:
+      /customers:
+        get:
+          operationId: SearchCustomers
+          responses: {'200': {description: Matching customers}}
       /customers/{customerId}:
         get:
           operationId: GetCustomer
           parameters: [{name: customerId, in: path, required: true, schema: {type: string}}]
           responses: {'200': {description: Customer summary}}
-  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 108 } }
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 109 } }
 ---
 apiVersion: backstage.io/v1alpha1
 kind: API
@@ -139,8 +144,13 @@ spec:
           operationId: ListPurchases
           responses: {'200': {description: Purchase list}}
         post:
+          operationId: CreateOrder
           responses: {'201': {description: Order created}}
-  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 127 } }
+      /orders/{orderId}:
+        get:
+          operationId: GetOrder
+          responses: {'200': {description: Order details}}
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 132 } }
 ---
 apiVersion: backstage.io/v1alpha1
 kind: API
@@ -156,8 +166,9 @@ spec:
     paths:
       /products:
         get:
+          operationId: ListProducts
           responses: {'200': {description: Current product summaries}}
-  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 147 } }
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 157 } }
 ---
 apiVersion: backstage.io/v1alpha1
 kind: API
@@ -180,7 +191,7 @@ spec:
               properties:
                 orderId: {type: string}
                 total: {type: number}
-  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 164 } }
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 175 } }
 ---
 apiVersion: backstage.io/v1alpha1
 kind: Resource
@@ -192,7 +203,7 @@ spec:
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: core.yaml, line: 187 }
+    source: { path: core.yaml, line: 198 }
     storagePolicy:
       access:
         - { principal: 'component:demo/customer-service', action: read, effect: allow }
@@ -206,7 +217,7 @@ spec:
   type: postgresql
   owner: group:demo/core
   system: system:demo/cedar-crm
-  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 204 } }
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 215 } }
 ---
 apiVersion: backstage.io/v1alpha1
 kind: Resource
@@ -218,6 +229,36 @@ spec:
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: core.yaml, line: 213 }
+    source: { path: core.yaml, line: 224 }
     storagePolicy:
       retention: { mechanism: TTL, scope: Product and list-price summaries, durationDays: 1 }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: pricing-service, namespace: demo, description: Estimate eligible discounts before submission }
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  providesApis: ['api:demo/pricing-api']
+  dependsOn: ['component:demo/discount-rules']
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 238 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata: { name: pricing-api, namespace: demo, description: Synthetic discount estimation contract }
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: group:demo/core
+  system: system:demo/cedar-crm
+  definition: |
+    openapi: 3.0.3
+    info: {title: Pricing API, version: '1.0'}
+    paths:
+      /discount-estimates:
+        post:
+          operationId: EstimateDiscount
+          responses: {'200': {description: Estimated discount}}
+  architecture: { version: '0.1', provenance: declared, source: { path: core.yaml, line: 250 } }
