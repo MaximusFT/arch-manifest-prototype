@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { impact } from '../viewer/impact.js';
+import { fieldFinding, impact } from '../viewer/impact.js';
+
+test('type-only messages still require verification on either side of the operation', () => {
+  for (const direction of ['request', 'response']) {
+    const operation = { name: 'Lookup', [direction]: { type: 'Customer', format: 'JSON' } };
+    const query = { operation: 'Lookup', direction, field: 'tier' };
+    assert.equal(fieldFinding({ operations: [operation] }, query), 'details-unknown');
+    operation[direction].selectedFields = ['tier'];
+    assert.equal(fieldFinding({ operations: [operation] }, query), 'selected-unknown');
+  }
+});
 
 test('field impact uses exact contract, operation, direction and path without counting dependencies as usage', () => {
   const api = 'api:example/profile';

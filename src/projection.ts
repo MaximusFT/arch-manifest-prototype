@@ -180,6 +180,7 @@ export function viewerModel(model: ReturnType<typeof projectExplorer>, edgeId: (
       description: entity.metadata.description, owner: entity.spec.owner, system: entity.spec.system,
       definition: entity.kind === 'API' ? entity.spec.definition : undefined,
       storagePolicy: entity.spec.architecture.storagePolicy,
+      external: entity.spec.architecture.external,
       parent: entity.spec.subcomponentOf, source: entity.spec.architecture.source,
       children: model.childrenByParent.get(ref) ?? [],
     })),

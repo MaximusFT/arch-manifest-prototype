@@ -16,6 +16,30 @@ import { edgeId, loadSnapshot } from '../src/snapshot.ts';
 import { fingerprint, readLocal, searchCatalog, searchIndex, validateJourneys, viewStore } from '../viewer/research.js';
 import { impact } from '../viewer/impact.js';
 import { parseCatalogYaml } from '../src/yaml.ts';
+import { edgeSourceOnly } from '../src/compare.ts';
+
+test('moving an operation source changes only coordinates of both the entity and edge', async () => {
+  const before = await parseCatalogYaml(await readFile('examples/crm/workspace.yaml', 'utf8'));
+  const lookup = entries => entries.find(item => item.metadata.name === 'customer-summary')
+    .spec.architecture.interactions.find(edge => edge.type === 'calls').operations[0];
+  lookup(before).source = { path: 'workspace.yaml', line: 228 };
+  const after = structuredClone(before);
+  lookup(after).source.line++;
+  const diff = await diffCatalogs(before, after);
+  assert.deepEqual(diff.entities.changed.map(change => change.kind), ['source-only']);
+  assert.deepEqual(diff.edges.changed.map(change => edgeSourceOnly(change.before, change.after)), [true]);
+  lookup(after).response.usedFields = ['tier'];
+  assert.equal((await diffCatalogs(before, after)).entities.changed[0].kind, 'content');
+});
+
+test('search can reveal all matches without losing filtered counts', () => {
+  const entries = Array.from({ length: 300 }, (_, ref) => ({ ref, text: 'api:load/items' }));
+  const visible = ref => ref >= 10;
+  for (const limit of [120, 240, 360]) {
+    const result = searchCatalog(entries, 'api:load/', visible, limit);
+    assert.deepEqual([result.total, result.hidden, result.hits.length], [300, 10, Math.min(290, limit)]);
+  }
+});
 
 test('loopback YAML asset routing supports the bundled schema modules and rejects outside paths', async () => {
   const path = yamlBrowserAsset('/vendor/yaml/dist/schema/yaml-1.1/timestamp.js');

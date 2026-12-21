@@ -1,4 +1,4 @@
-import { layoutGraph, nodeHeight, nodeWidth, routeEdge } from './layout.js';
+import { connectionPorts, journeyFrame, layoutGraph, nodeHeight, nodeWidth, routeEdge } from './layout.js';
 import { registerTools } from './webmcp.js';
 import { frontendRoot, frontendRoots, frontendTree, layerOf, pageBlocks, projectFrontend } from './frontend.js';
 import { distanceFrom, fingerprint, readLocal, readSiteFile, searchCatalog, searchIndex, validateJourneys, viewStore } from './research.js';
@@ -43,11 +43,15 @@ let journeyError;
 let locationNotice;
 let savedViews;
 let searchEntries = [];
+let searchLimit = 120;
 let filters = {};
 let researchOpen = false;
 let viewsOpen = false;
 const filterKeys = ['system', 'owner', 'area', 'entity', 'edgeType', 'infra', 'direction', 'depth'];
-const analysis = analysisPanel({ html, button, detail, model: () => model, refresh: render, navigation: openAnalysisDeclaration });
+const analysis = analysisPanel({ html, button, detail, model: () => model, refresh() {
+  storeLocation(false);
+  render();
+}, navigation: openAnalysisDeclaration });
 
 function openAnalysisDeclaration(ref, edge) {
   const page = ancestors(ref).findLast(parent => nodes.get(parent)?.type === 'page');
@@ -59,7 +63,10 @@ function openAnalysisDeclaration(ref, edge) {
 
 function openAnalysis(next, subject) {
   rememberPosition();
-  if (next === 'impact') analysis.openImpact(subject);
+  if (next === 'impact') {
+    storeLocation(true);
+    analysis.openImpact(subject);
+  }
   else analysis.open(next);
   get('view-title').focus();
 }
@@ -151,15 +158,23 @@ const isComponent = ref => nodes.get(ref)?.kind === 'Component';
 const isResource = ref => typeof ref === 'string' && ref.startsWith('resource:') && (nodes.has(ref) || edgesByRef.has(ref));
 const isMissing = ref => !nodes.has(ref);
 const edgeTone = edge => edge.type.startsWith('via ') || edge.type === 'calls' || edge.type === 'consumes' ? 'blue'
+  : ['reads', 'writes'].includes(edge.type) ? edge.type
   : ['part-of', 'depends-on'].includes(edge.type) ? 'muted' : 'teal';
-const nodeTone = ref => isMissing(ref) ? 'amber' : nodes.get(ref).kind === 'API' ? 'blue'
-  : nodes.get(ref).type === 'microfrontend' ? 'violet' : 'teal';
+function nodeTone(ref) {
+  const node = nodes.get(ref);
+  if (!node) return 'unresolved';
+  if (node.external || node.type === 'external-service') return 'external';
+  if (node.kind === 'API') return node.type === 'asyncapi' ? 'event' : 'api';
+  if (node.kind === 'Resource') return ['state', 'store'].includes(node.type) ? 'state' : 'resource';
+  return ['website', 'microfrontend', 'page', 'module', 'library', 'service'].includes(node.type) ? node.type : 'component';
+}
 const scopeEdges = local => [...new Set([...local].flatMap(ref => edgesByRef.get(ref) ?? []))]
   .filter(edge => edge.type !== 'part-of' || (local.has(edge.source) && local.has(edge.target)));
 
 function scopeData() {
   if (usageRef && isResource(usageRef)) return projectStorage(usageRef, edgesByRef);
   if (usageRef) return projectUsage(usageRef, edgesByRef);
+  if (scenario) return journeyFrame(scenario.steps, journeyStep, edgesById);
   if (mode === 'frontend') return frontendData();
   if (!scope) return { members: model.roots, edges: model.overview };
   const local = new Set([scope, ...nodes.get(scope).children]);
@@ -170,7 +185,9 @@ function scopeData() {
 function currentLocation() {
   closeStep();
   if (analysis.mode) analysis.reset();
-  const query = new URLSearchParams(location.hash.slice(1));
+  let query = new URLSearchParams(location.hash.slice(1));
+  const differentCatalog = query.has('catalog') && query.get('catalog') !== model.catalogId;
+  if (differentCatalog) query = new URLSearchParams();
   const requested = query.get('scope');
   scope = requested && isComponent(requested) ? requested : null;
   const usage = query.get('usage');
@@ -184,6 +201,13 @@ function currentLocation() {
   const page = query.get('page');
   pageRef = nodes.get(page)?.type === 'page' ? page : undefined;
   if (mode === 'page' && !pageRef) mode = 'frontend';
+  if (clientRoot && mode !== 'architecture' && query.has('tree')) {
+    const prefs = settings();
+    const layer = query.get('layer');
+    prefs.diagram = query.get('tree') === 'diagram';
+    prefs.layer = ['shared', 'contracts', 'infrastructure'].includes(layer) ? layer : 'all';
+    prefs.collapsed = new Set(query.getAll('collapsed').filter(isComponent));
+  }
   selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : usageRef ?? (mode === 'page' ? pageRef : mode === 'frontend' ? clientRoot : scope);
   relation = edgesById.get(query.get('edge')) ?? null;
   if (relation) selected = null;
@@ -195,23 +219,36 @@ function currentLocation() {
   locationNotice = (requested && !scope) || (candidate && !nodes.has(candidate) && !edgesByRef.has(candidate)) || (query.has('edge') && !relation) || (journey && (!scenario || invalidStep)) || (root && !clientRoot) || (page && !pageRef)
     ? 'Some selections are unavailable. Open the matching manifest or return to Architecture.' : '';
   if (invalidStep) journeyStep = 0;
+  if (differentCatalog) locationNotice = 'Open the original local manifest to restore the linked view. The catalog shown here is different.';
   if (scenario) applyJourneyStep(journeyStep);
+  if (query.has('impact')) {
+    if (analysis.restoreImpact(query)) return;
+    locationNotice = 'Impact details unavailable. Open the matching catalog or select another dependency.';
+  }
   render();
 }
 
 function viewFragment() {
   const query = new URLSearchParams();
+  if (model.localImport) query.set('catalog', model.catalogId);
   if (scope) query.set('scope', scope);
   if (usageRef) query.set('usage', usageRef);
   if (mode !== 'architecture') {
     query.set('mode', mode);
     if (clientRoot) query.set('root', clientRoot);
+    if (clientRoot) {
+      const prefs = settings();
+      query.set('tree', prefs.diagram ? 'diagram' : 'list');
+      query.set('layer', prefs.layer);
+      for (const ref of prefs.collapsed) query.append('collapsed', ref);
+    }
     if (mode === 'page' && pageRef) query.set('page', pageRef);
   }
   if (selected) query.set('node', selected);
   if (relation?.id) query.set('edge', relation.id);
   if (focusedOperation && relation?.operations?.some(operation => operation.name === focusedOperation)) query.set('op', focusedOperation);
   if (scenario) { query.set('journey', scenario.id); query.set('step', journeyStep); }
+  analysis.writeImpact(query);
   for (const key of filterKeys) for (const value of filters[key] ?? []) query.append(`f-${key}`, value);
   return query.size ? `#${query}` : '';
 }
@@ -281,6 +318,7 @@ function selectNode(ref) {
   relation = null;
   focusedOperation = undefined;
   storeLocation(false);
+  if (filters.direction || filters.depth) { render(); return; }
   updateSelection();
   updateClientSelection();
   renderInspector();
@@ -293,6 +331,7 @@ function selectEdge(edge, scroll = true, operation) {
   focusedOperation = operation;
   selected = null;
   storeLocation(false);
+  if (filters.direction || filters.depth) { render(); return; }
   updateSelection();
   updateClientSelection();
   renderInspector();
@@ -311,7 +350,7 @@ function renderNavigator() {
   list.replaceChildren();
   const accepts = matchesFilters();
   if (query) {
-    const { hits, total, hidden } = searchCatalog(searchEntries, query, accepts);
+    const { hits, total, hidden } = searchCatalog(searchEntries, query, accepts, searchLimit);
     const results = html('div', undefined, 'search-results');
     results.append(html('p', `${total} matches · ${hidden} filtered · ${hits.length} shown`, 'empty'));
     for (const [kind, entries] of Map.groupBy(hits, entry => entry.group)) {
@@ -322,6 +361,11 @@ function renderNavigator() {
         if (path) group.append(html('p', path, 'result-path'));
       }
     }
+    if (hits.length < total - hidden) results.append(button(`Show more results (${hits.length}/${total - hidden})`, () => {
+      searchLimit += 120;
+      renderNavigator();
+      list.querySelectorAll('.detail-group button')[hits.length]?.focus();
+    }));
     if (!hits.length) results.append(button('Reset search and filters', resetResearch));
     list.append(results);
     return;
@@ -520,6 +564,25 @@ function exitJourney() {
   history.pushState(null, '', `${location.pathname}${location.search}${journeyReturn ?? ''}`);
   journeyReturn = undefined;
   currentLocation();
+}
+
+function renderJourneyContext() {
+  const bar = get('journey-context');
+  bar.replaceChildren();
+  bar.hidden = !scenario || Boolean(usageRef || analysis.mode);
+  if (bar.hidden) return;
+  const current = scenario.steps[journeyStep].edge;
+  const previous = scenario.steps[journeyStep - 1]?.edge;
+  const describe = edge => `${nameOf(edge.source)} · ${edge.type} · ${nameOf(edge.target)}`;
+  if (previous) bar.append(html('p', `Previous · ${describe(previous)}`));
+  bar.append(html('strong', `Step ${journeyStep + 1} of ${scenario.steps.length} · ${describe(current)}`));
+  if (previous && previous.source === current.source) {
+    bar.append(html('p', `Same component · ${nameOf(current.source)}`));
+  } else if (previous) {
+    const common = [previous.target, previous.source].find(ref => ref === current.source || ref === current.target);
+    const note = common ? `Both steps reference ${nameOf(common)}.` : 'Next action in the documented sequence. No shared endpoint on these two steps.';
+    bar.append(html('p', note));
+  }
 }
 
 function renderScenario(panel) {
@@ -1059,7 +1122,7 @@ function drawNode(ref, position) {
   group.append(shape('title', {}, `${ref}${node ? '' : ' (unresolved)'}`));
   group.append(shape('rect', { class: 'node-body', width: nodeWidth, height: nodeHeight, rx: 7 }));
   group.append(shape('rect', { class: 'node-mark', x: 12, y: 11, width: 9, height: 9, rx: 2 }));
-  const kind = node ? node.type ?? node.kind : `${ref.split(':')[0]} · unresolved`;
+  const kind = node ? (node.external && node.type !== 'external-service' ? `external · ${node.type}` : node.type ?? node.kind) : `${ref.split(':')[0]} · unresolved`;
   group.append(shape('text', { class: 'node-kind', x: 27, y: 19 }, kind.length > 24 ? `${kind.slice(0, 23)}…` : kind));
   const [first, second] = wrapName(name);
   group.append(shape('text', { class: 'node-name', x: 12, y: second ? 40 : 48 }, first));
@@ -1073,8 +1136,8 @@ function drawNode(ref, position) {
   return group;
 }
 
-function drawEdge(edge, index, offset) {
-  const geometry = routeEdge(layout, edge, mobile.matches, index, offset);
+function drawEdge(edge, index, port) {
+  const geometry = routeEdge(layout, edge, mobile.matches, index, port.start, port.end);
   const missing = isMissing(edge.source) || isMissing(edge.target);
   const tone = edgeTone(edge);
   const title = edge.runtimeStatus ?? (edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type);
@@ -1096,20 +1159,18 @@ function drawEdge(edge, index, offset) {
 function renderGraph() {
   const { members, edges, hidden, context } = analysis.overlay(filtered(scopeData()));
   const storage = usageRef && isResource(usageRef);
-  layout = layoutGraph(members, edges, mobile.matches, usageRef ? undefined : scope, storage ? usageRef : undefined);
-  const parallel = new Set();
-  if (storage) {
-    const readers = new Set(edges.filter(edge => edge.type === 'reads').map(edge => edge.source));
-    for (const edge of edges) if (edge.type === 'writes' && readers.has(edge.source)) parallel.add(edge.source);
-  }
+  const sharedTarget = scenario && !usageRef ? scenario.steps[journeyStep].edge.target : undefined;
+  layout = layoutGraph(members, edges, mobile.matches, sharedTarget || usageRef ? undefined : scope, sharedTarget ?? (storage ? usageRef : undefined));
+  svg.classList.toggle('is-journey', Boolean(sharedTarget));
+  const ports = connectionPorts(layout, edges, mobile.matches);
   shapes.clear();
   const defs = shape('defs', {});
-  for (const [tone, color] of Object.entries({ blue: '#466aa5', teal: '#537e75', muted: '#74898a', amber: '#9b6a32' })) {
+  for (const [tone, color] of Object.entries({ blue: '#466aa5', teal: '#537e75', muted: '#74898a', amber: '#9b6a32', writes: '#b94a0c', reads: '#08736b' })) {
     const marker = shape('marker', { id: `arrow-${tone}`, viewBox: '0 0 9 9', refX: 8, refY: 4.5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
     marker.append(shape('path', { d: 'M0 0L9 4.5L0 9z', fill: color }));
     defs.append(marker);
   }
-  svg.replaceChildren(defs, ...edges.map((edge, index) => drawEdge(edge, index, parallel.has(edge.source) ? (edge.type === 'reads' ? -13 : 13) : 0)),
+  svg.replaceChildren(defs, ...edges.map((edge, index) => drawEdge(edge, index, ports.get(edge))),
     ...members.map(ref => {
       const node = drawNode(ref, layout.positions.get(ref));
       if (context?.has(ref)) { node.classList.add('is-context'); node.setAttribute('aria-label', `${nameOf(ref)} (kept for context)`); }
@@ -1118,12 +1179,20 @@ function renderGraph() {
   get('graph-status').textContent = hidden !== undefined ? `${hidden} hidden · ${context.size} kept for context` : members.length || !model.loaded ? '' : 'No components in this catalog';
   const legend = get('legend');
   legend.replaceChildren();
+  for (const tone of new Set(members.map(nodeTone))) {
+    const item = html('span', tone === 'api' ? 'API' : tone === 'event' ? 'AsyncAPI' : tone);
+    const dot = html('b', undefined, 'symbol');
+    dot.dataset.tone = tone;
+    item.prepend(dot);
+    legend.append(item);
+  }
   if (analysis.mode === 'runtime') legend.append(html('span', 'Observed status on calls; unresolved observations are listed separately.'));
   for (const [label, tone, show] of [
     [scope ? 'API connection' : 'API binding', 'blue', edges.some(edge => edgeTone(edge) === 'blue')],
     ['Declared relation', 'teal', edges.some(edge => edgeTone(edge) === 'teal')],
+    ['Reads', 'reads', edges.some(edge => edge.type === 'reads')],
+    ['Writes', 'writes', edges.some(edge => edge.type === 'writes')],
     ['Containment / dependency', 'muted', edges.some(edge => edgeTone(edge) === 'muted')],
-    ['Unresolved', 'amber', members.some(isMissing)],
   ]) {
     if (!show) continue;
     const item = html('span', label);
@@ -1133,14 +1202,27 @@ function renderGraph() {
     legend.append(item);
   }
   fit();
-  updateSelection();
+  updateSelection(!relation && selected === (usageRef ?? (mode === 'frontend' ? clientRoot : scope)));
 }
 
-function updateSelection() {
-  const nearby = scenario && relation ? new Set([relation.source, relation.target]) : mode === 'frontend' && selected ? new Set((edgesByRef.get(selected) ?? []).flatMap(edge => [edge, edge.source, edge.target])) : new Set();
+function updateSelection(clear = false) {
+  const nearby = new Set();
+  const active = new Set();
+  for (const edge of shapes.keys()) {
+    if (typeof edge === 'string') continue;
+    if (edge === relation || (relation?.id && edge.id === relation.id)) active.add(edge);
+    if (!clear && (active.has(edge) || edge.source === selected || edge.target === selected)) {
+      nearby.add(edge);
+      nearby.add(edge.source);
+      nearby.add(edge.target);
+    }
+  }
+  if (!clear && shapes.has(selected)) nearby.add(selected);
+  get('focus-links').hidden = !nearby.size || nearby.size === shapes.size || Boolean(scenario);
   for (const [key, element] of shapes) {
-    element.setAttribute('aria-pressed', String(key === selected || key === relation || Boolean(relation?.id && key?.id === relation.id)));
+    element.setAttribute('aria-pressed', String(key === selected || active.has(key)));
     element.classList.toggle('is-related', nearby.has(key));
+    element.classList.toggle('is-dimmed', nearby.size > 0 && !nearby.has(key));
   }
 }
 
@@ -1175,6 +1257,9 @@ function revealClientEdge(edge, operation) {
 }
 
 function updateClientSelection() {
+  for (const control of get('frontend-panel').querySelectorAll('[data-source]')) {
+    control.closest('li')?.classList.toggle('is-related', Boolean(selected && [control.dataset.source, control.dataset.target].includes(selected)));
+  }
   for (const control of get('frontend-panel').querySelectorAll('[data-client-ref], [data-client-edge]')) {
     control.setAttribute('aria-pressed', String(control.dataset.clientRef === selected || Boolean(relation?.id && control.dataset.clientEdge === relation.id)));
   }
@@ -1184,6 +1269,9 @@ function clientEdgeButton(edge) {
   const operations = edge.operations?.map(operation => operation.name).join(', ');
   const count = edge.evidenceIds ? ` · ${edge.evidenceIds.length} declarations` : '';
   const control = button(`${edge.type} · ${nameOf(edge.target)}${operations ? ` · ${operations}` : ''}${count}`, () => selectEdge(edge));
+  control.dataset.tone = nodeTone(edge.target);
+  control.dataset.source = edge.source;
+  control.dataset.target = edge.target;
   control.title = `${edge.source} → ${edge.target}`;
   if (edge.id) control.dataset.clientEdge = edge.id;
   return control;
@@ -1193,11 +1281,18 @@ function renderPage(panel) {
   const page = nodes.get(pageRef);
   panel.append(html('p', page.description), html('p', page.owner, 'ref'));
   const accepts = matchesFilters();
-  const blocks = pageBlocks(pageRef, nodes, edgesByRef).filter(({ node }) => accepts(node.ref));
-  if (!blocks.length) panel.append(html('p', 'No functional blocks declared for this page.', 'empty'));
+  const declared = pageBlocks(pageRef, nodes, edgesByRef);
+  const blocks = declared.filter(({ node }) => accepts(node.ref));
+  if (!declared.length) panel.append(html('p', 'No functional blocks declared for this page.', 'empty'));
+  if (declared.length > blocks.length) {
+    const notice = html('p', `${declared.length - blocks.length} of ${declared.length} blocks hidden by filters. `, 'empty');
+    notice.append(button('Reset filters', resetResearch));
+    panel.append(notice);
+  }
   const grid = html('div', undefined, 'page-blocks');
   for (const { node, edges } of blocks) {
     const card = html('article', undefined, 'page-block');
+    card.dataset.tone = nodeTone(node.ref);
     const title = button(node.name, () => selectNode(node.ref));
     title.dataset.clientRef = node.ref;
     const heading = html('h3');
@@ -1250,11 +1345,11 @@ function renderFrontend(panel) {
   }
   const prefs = settings();
   const data = filtered(frontendData());
-  const rerender = () => { prefs.scroll = panel.scrollTop; prefs.camera = undefined; render(); };
+  const rerender = () => { prefs.scroll = panel.scrollTop; prefs.camera = undefined; storeLocation(false); render(); };
   controls.append(button('Expand all', () => { prefs.collapsed.clear(); rerender(); }));
   controls.append(button('Collapse groups', () => { prefs.collapsed = new Set(data.rows.filter(row => row.branch && row.node.ref !== clientRoot).map(row => row.node.ref)); rerender(); }));
   controls.append(button(prefs.diagram ? 'Show list' : 'Show diagram', () => {
-    rememberPosition(); prefs.diagram = !prefs.diagram; render(); get('view-title').focus();
+    rememberPosition(); prefs.diagram = !prefs.diagram; storeLocation(false); render(); get('view-title').focus();
   }));
   const layer = html('select');
   layer.setAttribute('aria-label', 'Frontend dependencies');
@@ -1270,6 +1365,7 @@ function renderFrontend(panel) {
   for (const { node, depth, branch } of data.rows) {
     if (!data.members.includes(node.ref)) continue;
     const row = html('div', undefined, 'client-row');
+    row.dataset.tone = nodeTone(node.ref);
     row.classList.add(`depth-${Math.min(depth, 4)}`);
     if (branch) {
       const toggle = button(prefs.collapsed.has(node.ref) ? '+' : '−', () => {
@@ -1332,6 +1428,7 @@ function render() {
   renderNavigator();
   renderResearch();
   renderBreadcrumbs();
+  renderJourneyContext();
   if (client) {
     if (mode === 'page') {
       renderPage(panel);
@@ -1343,7 +1440,7 @@ function render() {
   if ((!analytical && !client) || diagram || (analytical && analysis.diagram)) {
     renderGraph();
     const saved = diagram ? settings().camera : !usageRef && architectureCamera?.scope === scope ? architectureCamera.camera : undefined;
-    if (saved) { camera = { ...saved }; applyCamera(); }
+    if (saved && !scenario) { camera = { ...saved }; applyCamera(); }
   } else get('graph-status').textContent = '';
   renderInspector();
 }
@@ -1409,9 +1506,10 @@ get('catalog-file').addEventListener('change', async event => {
       catalog = await response.json();
     }
     if (version !== loadVersion) return;
-    history.replaceState(null, '', `${location.pathname}${location.search}`);
+    const linked = new URLSearchParams(location.hash.slice(1)).get('catalog') === catalog.catalogId;
+    history.replaceState(null, '', `${location.pathname}${location.search}${linked ? location.hash : ''}`);
     get('search').value = '';
-    installCatalog(catalog);
+    installCatalog({ ...catalog, localImport: true });
   } catch (failure) {
     error.textContent = failure.message;
     error.hidden = false;
@@ -1439,7 +1537,7 @@ get('journey-file').addEventListener('change', async event => {
   }
 });
 
-get('search').addEventListener('input', () => { if (model) renderNavigator(); });
+get('search').addEventListener('input', () => { searchLimit = 120; if (model) renderNavigator(); });
 get('architecture-mode').addEventListener('click', () => { if (analysis.mode) analysis.reset(); openScope(scope); });
 get('frontend-mode').addEventListener('click', () => { if (analysis.mode) analysis.reset(); openClient(selected ?? scope ?? clientRoot); });
 get('changes-mode').addEventListener('click', () => openAnalysis('changes'));
@@ -1452,6 +1550,21 @@ get('step-proposed').addEventListener('click', () => { proposed = true; renderSt
 get('step-preview').addEventListener('keydown', event => { if (event.key === 'Escape') closeStep(true); });
 get('analysis-panel').addEventListener('keydown', event => { if (event.key === 'Escape') { analysis.close(); get('view-title').focus(); } });
 get('fit').addEventListener('click', fit);
+get('focus-links').addEventListener('click', () => {
+  const boxes = [...svg.querySelectorAll('.is-related')].map(element => {
+    const box = element.getBBox();
+    const shift = element.transform.baseVal.consolidate()?.matrix;
+    return { x: box.x + (shift?.e ?? 0), y: box.y + (shift?.f ?? 0), width: box.width, height: box.height };
+  });
+  if (!boxes.length) return;
+  const x = Math.min(...boxes.map(box => box.x)) - 32;
+  const y = Math.min(...boxes.map(box => box.y)) - 42;
+  camera = { x, y, width: Math.max(...boxes.map(box => box.x + box.width)) - x + 32,
+    height: Math.max(...boxes.map(box => box.y + box.height)) - y + 42 };
+  applyCamera();
+});
+svg.addEventListener('keydown', event => { if (event.key === 'Escape') updateSelection(true); });
+svg.addEventListener('click', event => { if (event.target === svg) updateSelection(true); });
 get('zoom-in').addEventListener('click', () => zoom(0.8));
 get('zoom-out').addEventListener('click', () => zoom(1.25));
 svg.addEventListener('wheel', event => {

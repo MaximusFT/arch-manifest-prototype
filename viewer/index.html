@@ -37,6 +37,7 @@
         </nav>
         <nav id="breadcrumbs" class="breadcrumbs" aria-label="Architecture level"></nav>
         <div class="view-title"><h2 id="view-title" tabindex="-1">Overview</h2><span id="view-type" class="badge">HLD</span><button type="button" class="step-open text-button" id="open-step" hidden>Explore step →</button><button type="button" class="usage-back text-button" id="close-usage" hidden>← Back to architecture</button></div>
+        <div id="journey-context" aria-live="polite" hidden></div>
       </header>
       <section class="viewport" aria-label="Architecture diagram">
         <section id="analysis-panel" class="frontend-panel analysis-panel" aria-label="Architecture analysis" hidden></section>
@@ -48,6 +49,7 @@
           <output id="scale" aria-label="Current zoom">100%</output>
           <button type="button" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
           <button type="button" id="fit" title="Fit diagram" aria-label="Fit diagram">⛶</button>
+          <button type="button" id="focus-links" title="Fit the selected connections" hidden>Fit selection</button>
         </div>
         <section id="step-preview" class="step-preview" aria-labelledby="step-title" hidden>
           <div class="step-toolbar">

@@ -45,11 +45,11 @@ export function analysisPanel({ html, button, detail, model, navigation, refresh
     refresh();
   }
 
-  function openImpact(next, catalog = model(), back = false) {
+  function openImpact(next, catalog = model(), back = false, initialDepth = 2) {
     subject = next;
     subjectModel = catalog;
     fromChanges = back;
-    depth = 2;
+    depth = initialDepth;
     limit = 60;
     open('impact');
   }
@@ -313,5 +313,29 @@ export function analysisPanel({ html, button, detail, model, navigation, refresh
     return { ...data, edges: [...highlighted, ...observed], members: [...new Set([...data.members, ...[...highlighted, ...observed].flatMap(edge => [edge.source, edge.target])])] };
   }
 
-  return { get mode() { return mode; }, get diagram() { return diagram; }, get observed() { return Boolean(report); }, open, openImpact, close, reset, render, overlay };
+  function writeImpact(query) {
+    if (mode !== 'impact' || fromChanges || subjectModel !== model()) return;
+    query.set('impact', subject.ref);
+    query.set('levels', Number.isFinite(depth) ? String(depth) : 'all');
+    if (subject.operation) query.set('operation', subject.operation);
+    if (subject.field) query.set(subject.direction, subject.field);
+  }
+
+  function restoreImpact(query) {
+    const ref = query.get('impact');
+    const levels = query.get('levels') ?? '2';
+    const operation = query.get('operation');
+    const direction = ['request', 'response'].find(key => query.has(key));
+    const field = direction && query.get(direction);
+    const operations = model().edges.filter(edge => edge.target === ref).flatMap(edge => edge.operations ?? []);
+    if (!['1', '2', '3', 'all'].includes(levels) ||
+        !(model().nodes.some(node => node.ref === ref && node.kind !== 'System') || model().edges.some(edge => edge.target === ref)) ||
+        (operation && !operations.some(entry => entry.name === operation)) ||
+        (direction && !operations.some(entry => entry.name === operation &&
+          ['schemaFields', 'selectedFields', 'usedFields'].some(key => entry[direction]?.[key]?.includes(field))))) return false;
+    openImpact({ ref, operation, direction, field }, model(), false, levels === 'all' ? Infinity : Number(levels));
+    return true;
+  }
+
+  return { get mode() { return mode; }, get diagram() { return diagram; }, get observed() { return Boolean(report); }, open, openImpact, close, reset, render, overlay, writeImpact, restoreImpact };
 }

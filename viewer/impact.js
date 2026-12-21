@@ -8,7 +8,7 @@ export function fieldFinding(edge, subject) {
   if (!operation) return null;
   if (!subject.field) return 'operation';
   const message = operation[subject.direction];
-  if (!message) return 'details-unknown';
+  if (!message || !(message.usedFields || message.selectedFields || message.schemaFields)) return 'details-unknown';
   if (message.usedFields?.includes(subject.field)) return 'used';
   if (message.selectedFields?.includes(subject.field)) return message.usedFields ? 'selected-not-used' : 'selected-unknown';
   if (message.schemaFields?.includes(subject.field)) return 'schema-only';

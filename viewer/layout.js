@@ -1,6 +1,18 @@
 export const nodeWidth = 182;
 export const nodeHeight = 70;
 
+// Keep consecutive declarations against the same target in the same frame.
+// Neither their order nor the layout introduces a caller-to-caller edge.
+export function journeyFrame(steps, index, byId) {
+  const target = steps[index].edge.target;
+  let first = index;
+  let last = index;
+  while (first && steps[first - 1].edge.target === target) first--;
+  while (last + 1 < steps.length && steps[last + 1].edge.target === target) last++;
+  const edges = [...new Set(steps.slice(first, last + 1).map(step => byId.get(step.edge.id)))];
+  return { members: [...new Set([...edges.map(edge => edge.source), target])], edges };
+}
+
 export function layoutGraph(nodes, edges, vertical, focus, sink) {
   const outgoing = new Map(nodes.map(node => [node, []]));
   const incoming = new Map(nodes.map(node => [node, []]));
@@ -56,7 +68,36 @@ export function layoutGraph(nodes, edges, vertical, focus, sink) {
   return { positions, width: vertical ? minorExtent : majorExtent, height: vertical ? majorExtent : minorExtent };
 }
 
-export function routeEdge(layout, edge, vertical, index, offset = 0) {
+// Space the ends on each side of a card independently, in neighbour order.
+// Shared stores then have distinct arrowheads for each reader and writer.
+export function connectionPorts(layout, edges, vertical) {
+  const groups = new Map();
+  const ports = new Map();
+  const major = vertical ? 'y' : 'x';
+  const minor = vertical ? 'x' : 'y';
+  for (const edge of edges) {
+    const source = layout.positions.get(edge.source);
+    const target = layout.positions.get(edge.target);
+    const port = { start: 0, end: 0 };
+    ports.set(edge, port);
+    function register(ref, side, key, neighbour) {
+      const id = `${ref}|${side}`;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push({ port, key, order: neighbour[minor] });
+    }
+    register(edge.source, source[major] <= target[major], 'start', target);
+    register(edge.target, source !== target && source[major] >= target[major], 'end', source);
+  }
+  for (const group of groups.values()) {
+    const spacing = Math.min(26, (vertical ? 132 : 48) / Math.max(1, group.length - 1));
+    group.sort((a, b) => a.order - b.order).forEach(({ port, key }, index) => {
+      port[key] = (index - (group.length - 1) / 2) * spacing;
+    });
+  }
+  return ports;
+}
+
+export function routeEdge(layout, edge, vertical, index, offset = 0, endOffset = offset) {
   const start = layout.positions.get(edge.source);
   const end = layout.positions.get(edge.target);
   const major = point => vertical ? point.y : point.x;
@@ -66,10 +107,21 @@ export function routeEdge(layout, edge, vertical, index, offset = 0) {
   const point = (primary, cross) => vertical ? `${cross},${primary}` : `${primary},${cross}`;
   const label = (primary, cross) => vertical ? { x: cross, y: primary } : { x: primary, y: cross };
   const crossStart = minor(start) + minorSize / 2 + offset;
-  const crossEnd = minor(end) + minorSize / 2 + offset;
+  const crossEnd = minor(end) + minorSize / 2 + endOffset;
   const primaryStart = major(start) + majorSize;
   const primaryEnd = major(end) - 5;
   const middle = (primaryStart + primaryEnd) / 2;
+  // Containment runs child -> parent. Use the gap between adjacent bands
+  // instead of routing all these arrows along the bottom of the canvas.
+  if (major(start) - major(end) === (vertical ? 151 : 344)) {
+    const from = major(start);
+    const to = major(end) + majorSize + 5;
+    const bend = (from + to) / 2;
+    return {
+      path: `M${point(from, crossStart)} C${point(bend, crossStart)} ${point(bend, crossEnd)} ${point(to, crossEnd)}`,
+      ...label(bend, (crossStart + crossEnd) / 2),
+    };
+  }
   if (vertical && primaryEnd - primaryStart > 151) {
     const lane = layout.width - 19;
     return {

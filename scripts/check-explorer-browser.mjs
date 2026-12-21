@@ -16,6 +16,17 @@ export async function frontendRoute(page, url) {
     await inspector.getByRole('heading', { name: 'Supporting declarations' }).waitFor();
     await panel.getByRole('button', { name: 'Expand all' }).click();
     await panel.locator('.client-row').filter({ hasText: 'customer-profile-page' }).getByRole('button', { name: 'Open page view' }).click();
+    if (width === 1440) {
+      await page.getByText('Filters', { exact: true }).click();
+      await page.locator('[data-filter=owner]').selectOption('group:demo/orders-ui');
+      await panel.getByText(/3 of 3 blocks hidden/).waitFor();
+      await panel.getByRole('button', { name: 'Reset filters' }).click();
+      assert.equal(await panel.locator('.page-block').count(), 3);
+      await page.getByText('Filters', { exact: true }).click();
+      // Return to the unfiltered page before checking browser history.
+      await page.goBack();
+      await page.goBack();
+    }
     await panel.locator('.page-block').filter({ hasText: 'loyalty-information' }).getByRole('button', { name: /GetCustomer/ }).click();
     await inspector.getByText('GetCustomer', { exact: true }).waitFor();
     await inspector.getByRole('button', { name: 'customer-service', exact: true }).click();
@@ -176,6 +187,13 @@ export async function researchRoute(page, url, staticUrl) {
     await catalog.setInputFiles({ name: 'workspace.yaml', mimeType: 'application/yaml', buffer: await response.body() });
     await page.getByText('No journeys attached.').waitFor();
     assert.equal(await page.locator('#scenario-nav').getByRole('button', { name: 'Create order' }).count(), 0);
+    await page.locator('#frontend-mode').click();
+    const linked = await page.context().newPage();
+    await linked.goto(page.url());
+    await linked.getByText(/Open the original local manifest/).waitFor();
+    await linked.locator('#catalog-file').setInputFiles({ name: 'workspace.yaml', mimeType: 'application/yaml', buffer: await response.body() });
+    await linked.locator('#frontend-panel .client-row').first().waitFor();
+    await linked.close();
     await page.goto(`${staticUrl}?manifest=`);
     await page.getByRole('heading', { name: 'No manifest open' }).waitFor();
     const bundle = await page.request.get(new URL('journeys.json', staticUrl).href);
@@ -202,6 +220,46 @@ export async function researchRoute(page, url, staticUrl) {
   }
 }
 
+async function graphRoute(page, url) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${url}#scope=component:demo/create-order-page`);
+  const graph = page.locator('#graph');
+  await graph.locator('[aria-label="product-selector"]').click();
+  assert.equal(await graph.locator('.graph-edge.is-related').count(), 4);
+  assert.ok(await graph.locator('.graph-edge.is-dimmed').count() > 0);
+  for (const tone of ['state', 'module', 'page', 'api', 'library']) assert.ok(await graph.locator(`[data-tone="${tone}"]`).count());
+  const camera = await graph.getAttribute('viewBox');
+  await page.getByRole('button', { name: 'Fit selection' }).click();
+  assert.notEqual(await graph.getAttribute('viewBox'), camera);
+  await page.locator('#scenario-nav').getByRole('button', { name: 'Create order' }).click();
+  const next = page.locator('#inspector').getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  const positions = () => graph.locator('.graph-node').evaluateAll(nodes => nodes.map(node => [node.ariaLabel, node.getAttribute('transform')]));
+  const second = await positions();
+  await next.click();
+  assert.deepEqual(await positions(), second);
+  assert.equal(second.length, 3);
+  assert.equal(await graph.locator('.graph-edge').count(), 2);
+  const ends = await graph.locator('.edge-path').evaluateAll(paths => paths.map(path => {
+    const point = path.getPointAtLength(path.getTotalLength());
+    return [point.x, point.y];
+  }));
+  assert.notDeepEqual(ends[0], ends[1]);
+  await graph.locator('[aria-label="shopping-basket reads basket-store"][aria-pressed=true]').waitFor();
+  await page.locator('#journey-context').getByText(/product-selector.*writes.*basket-store/).waitFor();
+  await page.getByRole('button', { name: 'Exit journey' }).click();
+  await page.locator('#frontend-mode').click();
+  const client = page.locator('#frontend-panel');
+  await client.getByRole('button', { name: 'Collapse groups' }).click();
+  const layer = client.getByLabel('Frontend dependencies');
+  await layer.selectOption('shared');
+  await client.getByRole('button', { name: 'Show diagram' }).click();
+  await page.reload();
+  await client.getByRole('button', { name: 'Show list' }).click();
+  assert.equal(await layer.inputValue(), 'shared');
+  assert.equal(await client.getByRole('button', { name: 'Toggle order-desk' }).getAttribute('aria-expanded'), 'false');
+}
+
 export async function analyticsRoute(page, url, fixtures, commercePath) {
   const fromSite = async name => (await page.request.get(new URL(name, fixtures).href)).body();
   const upload = (locator, name, buffer) => locator.setInputFiles({ name, mimeType: name.endsWith('.json') ? 'application/json' : 'application/yaml', buffer });
@@ -219,6 +277,11 @@ export async function analyticsRoute(page, url, fixtures, commercePath) {
     await client.locator('.page-block').filter({ hasText: 'discount-preview' }).getByRole('button', { name: /calls · customer-api/ }).click();
     await inspector.getByRole('button', { name: 'Analyze response.tier', exact: true }).press('Enter');
     await panel.getByText(/3 direct · .*2 pages · 2 owner groups/).waitFor();
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await other.locator('#analysis-panel').getByText(/3 direct · .*2 pages · 2 owner groups/).waitFor();
+    assert.equal(await other.getByLabel('Impact field').inputValue(), '["response","tier"]');
+    await other.close();
     await panel.locator('[data-impact-status=used] summary').filter({ hasText: 'loyalty-information' }).click();
     await panel.getByRole('button', { name: 'component:demo/loyalty-information · calls · api:demo/customer-api', exact: true }).click();
     await page.locator('#view-title').getByText('Page: customer-profile-page').waitFor();
@@ -283,6 +346,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     for (const url of process.argv.slice(2)) {
       const context = await browser.newContext();
       const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      await graphRoute(page, url);
       await frontendRoute(page, url);
       await frontendImports(page, url, process.env.COMMERCE_CATALOG);
       if (process.env.EXPLORER_RESEARCH) await researchRoute(page, url, url.includes('/explorer-') ? url : undefined);

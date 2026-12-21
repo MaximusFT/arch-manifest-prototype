@@ -36,6 +36,24 @@ Open `http://127.0.0.1:4180/cedar-site/`. The output path must be new. For GitHu
 - Start at **Frontend**, open a page, or use **Journeys** to walk a documented sequence. Find `tier`, a contract, an owner or an operation with catalog search. Saved views store the selection and filters locally for the current catalog version, not the catalog itself.
 - On **Create Order**, inspect the discount block's `GetCustomer` exchange and select **Analyze response.tier**. Direct usages, selected-but-not-used fields, and unknowns are distinct. **Changes** accepts two local manifests; the build includes `after.yaml` (new dependency, removed block, owner and field changes, and an independent source move). **Runtime** accepts an evidence JSON; the build includes `runtime.json`. Use the included buttons in the static demo or open the same files in Node. Neither layer edits or transmits the input documents.
 
+## Follow a dependency
+
+- In Architecture, open `agent-console` → `order-desk` → `create-order-page`.
+  Select `product-selector` to highlight its incoming and outgoing arrows.
+  **Fit selection** zooms to those connections. **Fit diagram** restores the whole graph.
+  Click the empty canvas or press Escape inside the graph to remove the highlight.
+  Node colors follow the declared type and external flag. Read and write arrows
+  point from the participating module to the resource.
+- In **Create order**, move from step 2 to step 3. Both modules stay visible
+  around `basket-store`. The two arrows are separate declarations. They do
+  not establish a direct call, a particular value transfer, or a runtime trace.
+  The order comes from [journeys.mjs](journeys.mjs), packaged as journey data.
+- Bookmarks and links preserve the frontend layout mode, dependency layer,
+  collapsed branches and Impact query on the active manifest. Open the same
+  manifest to reproduce the view. Separate versions opened for comparison
+  and evidence files are not included. Field Impact reports type-only
+  messages under **Needs verification**.
+
 ## Try These Cases
 
 | Case | Where to look | What it demonstrates |

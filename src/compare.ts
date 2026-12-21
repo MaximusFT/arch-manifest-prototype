@@ -29,7 +29,13 @@ function changes<Value>(before: Value[], after: Value[], key: (value: Value) => 
 function entityContent(entity: CatalogEntity): CatalogEntity {
   const content = structuredClone(entity);
   Reflect.deleteProperty(content.spec.architecture, 'source');
-  for (const interaction of content.spec.architecture.interactions ?? []) delete interaction.source;
+  for (const interaction of content.spec.architecture.interactions ?? []) {
+    delete interaction.source;
+    for (const operation of interaction.operations ?? []) delete operation.source;
+  }
+  const policy = content.spec.architecture.storagePolicy;
+  for (const rule of policy?.access ?? []) delete rule.source;
+  if (policy?.retention) delete policy.retention.source;
   content.spec.architecture.interactions?.sort((left, right) => `${left.type}:${left.target}`.localeCompare(`${right.type}:${right.target}`, 'en'));
   for (const field of ['dependsOn', 'providesApis', 'consumesApis'] as const) content.spec[field]?.sort();
   if (content.metadata.annotations) {

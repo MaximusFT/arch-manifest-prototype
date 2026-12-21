@@ -63,7 +63,7 @@ export function searchIndex(nodes, edges) {
   return entries;
 }
 
-export function searchCatalog(entries, query, matches = () => true) {
+export function searchCatalog(entries, query, matches = () => true, limit = 120) {
   const term = query.trim().toLowerCase();
   const hits = [];
   let total = 0;
@@ -72,7 +72,7 @@ export function searchCatalog(entries, query, matches = () => true) {
     if (!(entry.group === 'Field' ? entry.text === term : entry.text.includes(term))) continue;
     total++;
     if (!matches(entry.ref, entry.edge)) hidden++;
-    else if (hits.length < 120) hits.push(entry);
+    else if (hits.length < limit) hits.push(entry);
   }
   return { hits, total, hidden };
 }
@@ -101,7 +101,7 @@ export function viewStore(catalogId, storage) {
   let entries = [];
   try {
     const raw = JSON.parse(storage.getItem(key) ?? '[]');
-    if (Array.isArray(raw)) entries = raw.filter(entry => typeof entry?.name === 'string' && typeof entry.fragment === 'string' && (!entry.fragment || entry.fragment.startsWith('#')) && entry.name.length <= 80 && entry.fragment.length <= 5000).slice(0, 30);
+    if (Array.isArray(raw)) entries = raw.filter(entry => typeof entry?.name === 'string' && typeof entry.fragment === 'string' && (!entry.fragment || entry.fragment.startsWith('#')) && entry.name.length <= 80 && entry.fragment.length <= 65536).slice(0, 30);
   } catch { volatile = true; }
   return {
     get entries() { return entries; },
