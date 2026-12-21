@@ -24,3 +24,16 @@ Node 24.22.3, npm 11.19.1. Before implementation: `arch --help`, `npm run verify
 | Journey, coverage and runtime evidence | Separate authored sequence and supplied evidence, validated against the import | Snapshot, Runtime; no derived runtime order |
 
 Baseline extractor gaps: no operation/message/category/external tags, no native source blocks, config entities all anchored at line 1. Static analysis and maintenance are separate workflows, not implicit additions to extraction. Next: implement and test T2 against the existing 0.1 profile.
+
+## T2. Detailed declarations
+
+Revision: `Extract detailed operations and native architecture annotations` (T1: `034d428`).
+
+| ID | Status | Evidence and reproduction |
+| --- | --- | --- |
+| T2.1 | PASS | [Annotation tests](../../tests/manifest-annotations.test.mjs): two distinct operations on one call, names repeated across APIs, request/response and separate read/write categories, BOM/LF/CRLF/JSX and exact lines. |
+| T2.2 | PASS | Same suite covers orphan, repeated direction/call, strict JSON/duplicate keys, incorrect kind/ref and limits. Existing syntax and invalid-output tests remain in [CLI tests](../../tests/cli.test.mjs). |
+| T2.3 | PASS | Inline Resource with policy and an explicitly configured API; positive source-only example below in T3. Native projection and config-only path remain supported; duplicate refs rejected. |
+| T2.4 | PASS | Determinism and source movement in focused tests; existing CLI and YAML guardrails cover outside config/definition paths, symlinks and refusing manual files. Config entity and global-use anchors now identify YAML declarations; programmatic input without text retains the previous fallback. |
+
+No catalog format change. Focused verification: types and 110 tests. Next: `npm run demo:crm:source` after independent source fixtures and parity harness are added.

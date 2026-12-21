@@ -3,12 +3,17 @@ import { constants } from 'node:fs';
 import { glob, lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { parseEntityRef, stringifyEntityRef } from '@backstage/catalog-model';
+import { parseDocument } from 'yaml';
 import { mergeCatalogs, validateConfig, type CatalogEntity, type RepoConfig } from './catalog.ts';
+import { anchorNested, configLocations, sourceLocations, type Locate } from './locations.ts';
 
 export type SourceInput = { path: string; text: string };
-type Tag = { verb: string; arguments: string[]; description?: string; line: number };
+type Tag = { verb: string; arguments: string[]; description?: string; line: number; payload?: string };
 type Comment = { pos: number; end: number; kind: ts.SyntaxKind };
 type InteractionType = NonNullable<CatalogEntity['spec']['architecture']['interactions']>[number]['type'];
+type Interaction = NonNullable<CatalogEntity['spec']['architecture']['interactions']>[number];
+type Operation = NonNullable<Interaction['operations']>[number];
+const detailTags = new Set(['operation', 'request', 'response', 'categories']);
 const metadataKinds = new Map([
   ['partOf', 'component'], ['owner', 'group'], ['system', 'system'],
 ]);
@@ -53,6 +58,7 @@ function comments(source: ts.SourceFile): Comment[] {
     }
   };
   visit(source);
+  for (const range of ts.getLeadingCommentRanges(source.text, source.endOfFileToken.pos) ?? []) found.set(range.pos, range);
   return [...found.values()].sort((left, right) => left.pos - right.pos);
 }
 
@@ -61,23 +67,85 @@ function tags(source: ts.SourceFile, range: Comment): Tag[] {
   const text = source.text.slice(range.pos + 2, range.end - (block ? 2 : 0));
   const result: Tag[] = [];
   let offset = range.pos + 2;
+  let entity: Tag | undefined;
   for (const raw of text.split(/\r\n|\n|\r/)) {
     const content = raw.replace(/^\s*\*?\s*/, '');
-    if (/^@arch(?:\s|$)/.test(content)) {
+    if (entity) {
+      if (content.trim() === '@arch end') { result.push(entity); entity = undefined; }
+      else entity.payload += `\n${content}`;
+    } else if (/^@arch(?:\s|$)/.test(content)) {
       const line = source.getLineAndCharacterOfPosition(offset + raw.indexOf('@arch')).line + 1;
-      const separator = content.indexOf(' -- ');
-      const command = separator < 0 ? content : content.slice(0, separator);
-      const [prefix, verb, ...arguments_] = command.trim().split(/\s+/);
-      const description = separator < 0 ? undefined : content.slice(separator + 4).trim();
-      if (!verb || prefix !== '@arch') fail(source.fileName, line, 'Missing @arch verb');
-      if (separator >= 0 && !description) fail(source.fileName, line, 'Empty description');
-      result.push({ verb, arguments: arguments_, line, ...(description ? { description } : {}) });
+      const structured = /^@arch\s+(entity|request|response|categories)(?:\s+(.*))?$/.exec(content.trimEnd());
+      if (structured) {
+        const [, verb, payload = ''] = structured;
+        const entry = { verb, arguments: [], line, payload };
+        if (verb === 'entity' && block && (!payload || !payload.trimEnd().endsWith('}'))) entity = entry;
+        else result.push(entry);
+      } else {
+        const separator = content.indexOf(' -- ');
+        const command = separator < 0 ? content : content.slice(0, separator);
+        const [prefix, verb, ...arguments_] = command.trim().split(/\s+/);
+        const description = separator < 0 ? undefined : content.slice(separator + 4).trim();
+        if (!verb || prefix !== '@arch') fail(source.fileName, line, 'Missing @arch verb');
+        if (separator >= 0 && !description) fail(source.fileName, line, 'Empty description');
+        result.push({ verb, arguments: arguments_, line, ...(description ? { description } : {}) });
+      }
     }
     offset += raw.length;
     if (source.text.slice(offset, offset + 2) === '\r\n') offset += 2;
     else if (/[\r\n]/.test(source.text[offset] ?? '')) offset += 1;
   }
+  if (entity) fail(source.fileName, entity.line, 'Multiline entity requires @arch end in the same comment');
   return result;
+}
+
+function json(tag: Tag, path: string): unknown {
+  try {
+    const text = tag.payload ?? '';
+    const value: unknown = JSON.parse(text);
+    if (parseDocument(text, { uniqueKeys: true, schema: 'json' }).errors.length) throw new Error('Invalid JSON map');
+    return value;
+  } catch { fail(path, tag.line, `Invalid ${tag.verb} JSON; use strict JSON with unique keys`); }
+}
+
+function list(value: unknown, maximum: number, path: string, tag: Tag): string[] {
+  if (!Array.isArray(value) || !value.length || value.length > maximum || new Set(value).size !== value.length ||
+      value.some(item => typeof item !== 'string' || !item.trim() || item.length > 200)) {
+    fail(path, tag.line, `Expected 1-${maximum} unique nonempty strings for ${tag.verb}`);
+  }
+  return value;
+}
+
+function message(tag: Tag, path: string): NonNullable<Operation['request']> {
+  const value = json(tag, path);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(path, tag.line, 'Expected a message object with type');
+  const allowed = ['type', 'format', 'schemaFields', 'selectedFields', 'usedFields'];
+  const fields = value as Record<string, unknown>;
+  if (Object.keys(fields).some(key => !allowed.includes(key)) || typeof fields.type !== 'string' || !fields.type.trim() ||
+      ('format' in fields && (typeof fields.format !== 'string' || !fields.format.trim()))) fail(path, tag.line, 'Invalid message keys or type/format');
+  for (const key of allowed.slice(2)) if (Object.hasOwn(fields, key)) list(fields[key], 100, path, tag);
+  return fields as NonNullable<Operation['request']>;
+}
+
+function nativeEntity(native: unknown, config: RepoConfig, source: { path: string; line: number }, comment: boolean) {
+  const inline = structuredClone(native) as CatalogEntity;
+  if (!inline || typeof inline !== 'object' || !inline.metadata?.name || typeof inline.metadata.name !== 'string' ||
+      typeof inline.spec?.owner !== 'string' || (comment && !['API', 'Resource', 'System'].includes(inline.kind))) {
+    throw new Error('Expected a native API, Resource or System with metadata and spec');
+  }
+  if (comment && ('definitionFile' in inline.spec)) throw new Error('Use an inline definition or configure definitionFile explicitly');
+  const namespace = (inline.metadata.namespace ?? config.namespace).toLowerCase();
+  inline.metadata.namespace = namespace;
+  inline.metadata.name = inline.metadata.name.toLowerCase();
+  inline.spec.owner = reference(inline.spec.owner, 'group', namespace);
+  if (inline.spec.system) inline.spec.system = reference(inline.spec.system, 'system', namespace);
+  if (inline.spec.subcomponentOf) inline.spec.subcomponentOf = reference(inline.spec.subcomponentOf, 'component', namespace);
+  for (const field of ['dependsOn', 'providesApis', 'consumesApis'] as const) if (inline.spec[field]) {
+    inline.spec[field] = inline.spec[field].map(target => reference(target, field === 'dependsOn' ? 'component' : 'api', namespace, field === 'dependsOn'));
+  }
+  if (inline.spec.architecture?.provenance && inline.spec.architecture.provenance !== 'declared') throw new Error('Inline entities cannot promote inferred or curated provenance');
+  inline.spec.architecture = { ...inline.spec.architecture, version: '0.1', provenance: 'declared', source };
+  return inline;
 }
 
 export function extractFile(input: SourceInput, config: RepoConfig): CatalogEntity[] {
@@ -116,6 +184,12 @@ export function extractFile(input: SourceInput, config: RepoConfig): CatalogEnti
   if (current.length) groups.push(current);
   return groups.map(group => {
     const declaration = group[0];
+    if (declaration.verb === 'entity') {
+      if (group.length !== 1) fail(input.path, group[1].line, 'A native entity must have its own comment block');
+      const value = json(declaration, input.path);
+      try { return anchorNested(nativeEntity(value, config, { path: input.path, line: declaration.line }, true), input.path, sourceLocations(declaration.payload ?? '', declaration.line)); }
+      catch { fail(input.path, declaration.line, 'Invalid native entity; use a complete API, Resource or System with an inline definition where required'); }
+    }
     if (declaration.verb !== 'component') fail(input.path, declaration.line, 'A block must start with @arch component');
     if (declaration.arguments.length !== 2 || !declaration.description) {
       fail(input.path, declaration.line, 'Expected component <name> <type> -- <description>');
@@ -134,7 +208,35 @@ export function extractFile(input: SourceInput, config: RepoConfig): CatalogEnti
     };
     const metadata = new Set<string>();
     const relations = new Set<string>();
+    let interaction: Interaction | undefined;
+    let operation: Operation | undefined;
     for (const tag of group.slice(1)) {
+      if (detailTags.has(tag.verb)) {
+        if (tag.verb === 'categories') {
+          if (!interaction || !['reads', 'writes'].includes(interaction.type) || interaction.dataCategories) fail(input.path, tag.line, 'categories belongs once to the current reads or writes');
+          interaction.dataCategories = list(json(tag, input.path), 24, input.path, tag);
+        } else if (tag.verb === 'operation') {
+          if (!interaction || interaction.type !== 'calls' || tag.arguments.length !== 1 || tag.description) fail(input.path, tag.line, 'Expected operation <name> after calls');
+          const name = tag.arguments[0];
+          const operations = interaction.operations ??= [];
+          if (operations.length >= 32 || operations.some(entry => entry.name === name)) fail(input.path, tag.line, 'Duplicate operation or more than 32 operations');
+          operation = { name, source: { path: input.path, line: tag.line } };
+          operations.push(operation);
+        } else {
+          if (!operation) fail(input.path, tag.line, 'A message belongs to the current operation');
+          const direction = tag.verb as 'request' | 'response';
+          if (operation[direction]) fail(input.path, tag.line, 'Repeated operation direction');
+          operation[direction] = message(tag, input.path);
+        }
+        continue;
+      }
+      interaction = operation = undefined;
+      if (tag.verb === 'external') {
+        if (metadata.has(tag.verb) || tag.description || tag.arguments.join(' ') !== 'true') fail(input.path, tag.line, 'Expected external true once');
+        entity.spec.architecture.external = true;
+        metadata.add(tag.verb);
+        continue;
+      }
       if (tag.verb === 'component') fail(input.path, tag.line, 'Repeated component declaration in one block');
       const defaultKind = metadataKinds.get(tag.verb) ?? relationKinds.get(tag.verb);
       if (defaultKind === undefined) fail(input.path, tag.line, `Unknown @arch verb: ${tag.verb}`);
@@ -167,49 +269,39 @@ export function extractFile(input: SourceInput, config: RepoConfig): CatalogEnti
       if (tag.verb !== 'provides') {
         const interactionType = relationTypes.get(tag.verb);
         if (!interactionType) fail(input.path, tag.line, 'Unsupported interaction');
-        entity.spec.architecture.interactions?.push({
+        interaction = {
           type: interactionType, target, provenance: 'declared',
           source: { path: input.path, line: tag.line },
           ...(tag.description ? { description: tag.description } : {}),
-        });
+        };
+        entity.spec.architecture.interactions?.push(interaction);
       }
     }
     return entity;
   });
 }
 
-export async function extractCatalog(inputs: readonly SourceInput[], configuration: unknown, configPath = 'arch.config.yaml'): Promise<CatalogEntity[]> {
+export async function extractCatalog(inputs: readonly SourceInput[], configuration: unknown, configPath = 'arch.config.yaml', locate: Locate | undefined = configLocations.get(configuration as RepoConfig)): Promise<CatalogEntity[]> {
   const config = await validateConfig(configuration);
   const entities = inputs.flatMap(input => extractFile(input, config));
-  for (const native of config.entities ?? []) {
-    const inline = structuredClone(native) as CatalogEntity;
-    const namespace = (inline.metadata.namespace ?? config.namespace).toLowerCase();
-    inline.metadata.namespace = namespace;
-    inline.metadata.name = inline.metadata.name.toLowerCase();
-    inline.spec.owner = reference(inline.spec.owner, 'group', namespace);
-    if (inline.spec.system) inline.spec.system = reference(inline.spec.system, 'system', namespace);
-    if (inline.spec.subcomponentOf) inline.spec.subcomponentOf = reference(inline.spec.subcomponentOf, 'component', namespace);
-    for (const field of ['dependsOn', 'providesApis', 'consumesApis'] as const) {
-      if (inline.spec[field]) {
-        inline.spec[field] = inline.spec[field].map(target => reference(target, field === 'dependsOn' ? 'component' : 'api', namespace, field === 'dependsOn'));
-      }
-    }
-    if (inline.spec.architecture?.provenance && inline.spec.architecture.provenance !== 'declared') {
-      throw new Error('Inline entities cannot promote inferred or curated provenance');
-    }
-    inline.spec.architecture = {
-      ...inline.spec.architecture, version: '0.1', provenance: 'declared',
-      source: { path: configPath, line: 1 },
-    };
-    entities.push(inline);
+  for (const [index, native] of (config.entities ?? []).entries()) {
+    const entity = nativeEntity(native, config, { path: configPath, line: locate?.('entities', index, 'metadata', 'name') ?? locate?.('entities', index) ?? 1 }, false);
+    entities.push(locate ? anchorNested(entity, configPath, (...segments) => locate('entities', index, ...segments)) : entity);
+  }
+  const seen = new Set<string>();
+  for (const entity of entities) {
+    const ref = stringifyEntityRef(entity);
+    const { path, line } = entity.spec.architecture.source;
+    if (seen.has(ref)) fail(path, line, `Duplicate entity: ${ref}`);
+    seen.add(ref);
   }
   const application = entities.find(entity => stringifyEntityRef(entity) === config.application);
   if (!application || application.kind !== 'Component') throw new Error(`Application declaration not found: ${config.application}`);
-  for (const target of config.uses ?? []) {
+  for (const [index, target] of (config.uses ?? []).entries()) {
     application.spec.dependsOn = [...new Set([...(application.spec.dependsOn ?? []), target])];
     application.spec.architecture.interactions ??= [];
     if (!application.spec.architecture.interactions.some(interaction => interaction.type === 'uses' && interaction.target === target)) {
-      application.spec.architecture.interactions.push({ type: 'uses', target, provenance: 'declared', source: { path: configPath, line: 1 } });
+      application.spec.architecture.interactions.push({ type: 'uses', target, provenance: 'declared', source: { path: configPath, line: locate?.('uses', index) ?? 1 } });
     }
   }
   for (const entity of entities) {
@@ -253,5 +345,5 @@ export async function extractRepository(root: string, configuration: unknown, co
       await handle.close();
     }
   }
-  return extractCatalog(inputs.sort((left, right) => left.path.localeCompare(right.path, 'en')), config, configPath);
+  return extractCatalog(inputs.sort((left, right) => left.path.localeCompare(right.path, 'en')), config, configPath, configLocations.get(configuration as RepoConfig));
 }

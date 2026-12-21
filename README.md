@@ -423,6 +423,34 @@ operations:
 
 Operation names are unique within a call. Request, response, and relative `source` (`path` and `line`) are optional. The field lists are independently documented subsets, not inferred or assumed exhaustive. Responses do not create reverse dependencies. This extension does not replace containment, storage, event, or composition relationships, and it does not describe what happened during an execution.
 
+The same exchange can be declared next to a JS/TS business entry point (including JSX/TSX and MJS/CJS/MTS/CTS):
+
+```ts
+// @arch component item-summary module -- Display the selected item
+// @arch calls api:catalog/item-api -- Load the item summary
+// @arch operation GetItem
+// @arch request {"type":"ItemInput","format":"JSON","selectedFields":["id"]}
+// @arch response {"type":"Item","schemaFields":["id","label","category"],"selectedFields":["id","label"],"usedFields":["label"]}
+```
+
+An operation attaches to the current `calls` tag. Add another `operation` rather than repeating the call. A message must be one strict JSON object with `type`. Omitted lists describe unknown coverage. `@arch categories ["Item identifiers"]` attaches once to the current `reads` or `writes` tag, not to `sharesState`. A new ordinary tag ends the detail context. `@arch external true` explicitly marks a Component boundary.
+
+In its own comment, use `@arch entity <JSON>` for a native API, Resource or System. For multiline JSON use one block comment and terminate with `@arch end`. For example:
+
+```ts
+/* @arch entity {
+  "apiVersion":"backstage.io/v1alpha1", "kind":"Resource",
+  "metadata":{"name":"basket","description":"Session basket"},
+  "spec":{"type":"state","owner":"checkout","architecture":{
+    "storagePolicy":{"retention":{"mechanism":"TTL","scope":"Basket","durationDays":1}}
+  }}
+}
+@arch end
+*/
+```
+
+Use inline definitions in comment entities. For long contracts, policy files or non-JS/TS repositories, use native `entities` in YAML and the existing guarded `definitionFile` option for API definitions. Define each full ref once. Existing YAML-created entities are now anchored at their declaration rather than all at line 1; regenerate and review coordinate-only changes. CLI generation remains read-only until the explicit `extract` write.
+
 ### Snapshot Analysis
 
 A snapshot is a JSON sidecar next to its inputs. Each `inputs` record has `file` (relative YAML path), `repository` (stable label), `revision` (full Git commit SHA), `workingTree` (whether there are local annotations), and `sha256` (digest of the exact YAML bytes). Set `version` to `0.1`. `scenarios` optionally contain `id`, `title`, `scope` (component ref), and ordered `steps`. Each step has a `title`, optional `condition`, and `edge` with the declared `source`, `type`, and `target`. A scenario is documentation, not an execution trace.

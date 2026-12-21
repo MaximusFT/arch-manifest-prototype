@@ -5,6 +5,7 @@ import { parseAllDocuments, stringify } from 'yaml';
 import { stringifyEntityRef } from '@backstage/catalog-model';
 import { validateCatalog, validateConfig, type CatalogEntity, type RepoConfig } from './catalog.ts';
 import { maxArtifactBytes, readArtifactFile } from './files.ts';
+import { configLocations, sourceLocations } from './locations.ts';
 
 export const GENERATED_MARKER = '# @arch generated catalog v0.1';
 
@@ -25,7 +26,9 @@ function documents(text: string, path: string): unknown[] {
 export async function parseConfigYaml(text: string, path = 'arch.config.yaml', readDefinition?: (path: string, output: string) => Promise<string>): Promise<RepoConfig> {
   const parsed = documents(text, path);
   if (parsed.length !== 1) throw new Error(`${path}: Configuration requires exactly one YAML document`);
-  return validateConfig(parsed[0], readDefinition);
+  const config = await validateConfig(parsed[0], readDefinition);
+  configLocations.set(config, sourceLocations(text));
+  return config;
 }
 
 export async function parseCatalogYaml(text: string, path = 'arch.catalog.yaml'): Promise<CatalogEntity[]> {
