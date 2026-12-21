@@ -2,6 +2,7 @@ import { layoutGraph, nodeHeight, nodeWidth, routeEdge } from './layout.js';
 import { registerTools } from './webmcp.js';
 import { frontendRoot, frontendRoots, frontendTree, layerOf, pageBlocks, projectFrontend } from './frontend.js';
 import { distanceFrom, fingerprint, readLocal, readSiteFile, searchCatalog, searchIndex, validateJourneys, viewStore } from './research.js';
+import { analysisPanel } from './analysis-panel.js';
 
 const get = id => document.getElementById(id);
 const svg = get('graph');
@@ -45,6 +46,22 @@ let filters = {};
 let researchOpen = false;
 let viewsOpen = false;
 const filterKeys = ['system', 'owner', 'area', 'entity', 'edgeType', 'infra', 'direction', 'depth'];
+const analysis = analysisPanel({ html, button, detail, model: () => model, refresh: render, navigation: openAnalysisDeclaration });
+
+function openAnalysisDeclaration(ref, edge) {
+  const page = ancestors(ref).findLast(parent => nodes.get(parent)?.type === 'page');
+  if (page) {
+    openClient(page, true);
+    if (edge) selectEdge(edge); else selectNode(ref);
+  } else revealResult({ ref, edge });
+}
+
+function openAnalysis(next, subject) {
+  rememberPosition();
+  if (next === 'impact') analysis.openImpact(subject);
+  else analysis.open(next);
+  get('view-title').focus();
+}
 
 function matchesFilters() {
   if (!Object.keys(filters).length) return () => true;
@@ -144,6 +161,7 @@ function scopeData() {
 
 function currentLocation() {
   closeStep();
+  if (analysis.mode) analysis.reset();
   const query = new URLSearchParams(location.hash.slice(1));
   const requested = query.get('scope');
   scope = requested && isComponent(requested) ? requested : null;
@@ -576,8 +594,19 @@ function renderBreadcrumbs() {
     } else breadcrumbs.append(button(nameOf(ref), () => openScope(ref)));
   }
   const storage = usageRef && isResource(usageRef);
-  get('architecture-mode').setAttribute('aria-pressed', String(mode === 'architecture'));
-  get('frontend-mode').setAttribute('aria-pressed', String(mode !== 'architecture'));
+  get('architecture-mode').setAttribute('aria-pressed', String(!analysis.mode && mode === 'architecture'));
+  get('frontend-mode').setAttribute('aria-pressed', String(!analysis.mode && mode !== 'architecture'));
+  get('changes-mode').setAttribute('aria-pressed', String(analysis.mode === 'changes'));
+  get('runtime-mode').setAttribute('aria-pressed', String(analysis.mode === 'runtime'));
+  if (analysis.mode) {
+    const label = { impact: 'Impact', changes: 'Changes', runtime: 'Runtime' }[analysis.mode];
+    breadcrumbs.replaceChildren(button('Back to previous view', analysis.close));
+    get('view-title').textContent = label;
+    get('view-type').textContent = analysis.mode === 'runtime' ? 'EVIDENCE' : 'ANALYSIS';
+    get('close-usage').hidden = true;
+    get('open-step').hidden = true;
+    return;
+  }
   if (!usageRef && mode !== 'architecture') {
     breadcrumbs.replaceChildren(button('Architecture', () => openScope(scope)), html('span', '/'), button('Frontend', () => openClient(clientRoot)));
     if (mode === 'page') breadcrumbs.append(html('span', '/'), html('span', nameOf(pageRef)));
@@ -785,7 +814,9 @@ function renderInspector() {
   if (relation) {
     const api = relation.type.startsWith('via ') ? relation.type.slice(4) : relation.target;
     panel.append(html('h3', relation.type.startsWith('via ') ? 'API binding' : relation.type));
-    if (relation.evidenceIds?.length) panel.append(html('p', `Aggregated relation · ${relation.evidenceIds.length} supporting declarations. Not a direct call by the parent.`));
+    if (relation.runtimeStatus === 'undeclared') panel.append(html('p', `Observed only · ${relation.observationId}. Not a catalog declaration.`));
+    else if (relation.runtimeStatus) panel.append(html('p', `Declared · ${relation.runtimeStatus} in the imported observation set.`));
+    else if (relation.evidenceIds?.length) panel.append(html('p', `Aggregated relation · ${relation.evidenceIds.length} supporting declarations. Not a direct call by the parent.`));
     else panel.append(html('p', 'Declared'));
     if (relation.description) panel.append(html('p', relation.description));
     references(panel, 'Endpoints', [relation.source, relation.target]);
@@ -820,7 +851,7 @@ function renderInspector() {
     panel.append(html('h3', 'Declared architecture'));
     const connected = contracts.size ? [...contracts.values()].filter(contract => contract.status === 'resolved').length : 0;
     panel.append(html('p', `${model.roots.length} top-level components · ${connected} resolved API contracts`));
-    panel.append(html('p', `${model.nodes.filter(node => node.kind === 'Component').length} components in the imported catalog · ${journeys.length} journeys · no observed evidence`));
+    panel.append(html('p', `${model.nodes.filter(node => node.kind === 'Component').length} components in the imported catalog · ${journeys.length} journeys · ${analysis.observed ? 'observed evidence attached' : 'no observed evidence'}`));
     if (journeys.length) detail(panel, 'Explore a business question').append(...journeys.map(entry => button(entry.title, () => startJourney(entry))));
     if (model.snapshot) panel.append(html('p', `Snapshot ${model.snapshot.snapshotId.slice(0, 12)} · ${model.snapshot.repositories.length} repositories`, 'ref'));
     references(panel, 'Unresolved references', [...edgesByRef.keys()].filter(isMissing).sort());
@@ -830,6 +861,10 @@ function renderInspector() {
   panel.append(html('h3', nameOf(selected)), html('p', selected, 'ref'));
   if (!node && !contracts.has(selected)) renderMissingTarget(panel, selected);
   if (node?.description) panel.append(html('p', node.description));
+  if (isComponent(selected) || isResource(selected) || selected.startsWith('api:')) {
+    const ref = selected;
+    panel.append(button('Analyze impact', () => openAnalysis('impact', { ref }), 'usage-action'));
+  }
   if (node?.type === 'page' && mode !== 'page') panel.append(button('Open page view', () => openClient(node.ref, true), 'usage-action'));
   if (node && frontendRoot(node.ref, nodes) && mode === 'architecture') panel.append(button('Open frontend', () => openClient(node.ref), 'usage-action'));
   if (node && mode === 'frontend' && ['website', 'microfrontend', 'page'].includes(node.type) && !frontendData().visible.has(node.ref)) {
@@ -896,6 +931,7 @@ function renderOperations(panel, edge) {
     const disclosure = html('details', undefined, 'operation');
     disclosure.open = focusedOperation ? focusedOperation === operation.name : index === 0;
     disclosure.append(html('summary', operation.name));
+    disclosure.append(button(`Analyze ${operation.name}`, () => openAnalysis('impact', { ref: edge.target, operation: operation.name })));
     for (const [label, direction, message] of [
       ['Request', `${nameOf(edge.source)} → ${nameOf(edge.target)}`, operation.request],
       ['Response', `${nameOf(edge.target)} → ${nameOf(edge.source)}`, operation.response],
@@ -911,6 +947,17 @@ function renderOperations(panel, edge) {
         if (value) fields.append(html('dt', name), html('dd', value));
       }
       card.append(fields);
+      const paths = [...new Set([...(message.schemaFields ?? []), ...(message.selectedFields ?? []), ...(message.usedFields ?? [])])];
+      if (paths.length) {
+        const list = html('ul');
+        for (const field of paths) {
+          const item = html('li');
+          const side = label.toLowerCase();
+          item.append(button(`Analyze ${side}.${field}`, () => openAnalysis('impact', { ref: edge.target, operation: operation.name, direction: side, field })));
+          list.append(item);
+        }
+        card.append(list);
+      }
     }
     if (operation.source) disclosure.append(html('p', `${operation.source.path}:${operation.source.line}`, 'ref'));
     section.append(disclosure);
@@ -1022,11 +1069,12 @@ function drawEdge(edge, index, offset) {
   const geometry = routeEdge(layout, edge, mobile.matches, index, offset);
   const missing = isMissing(edge.source) || isMissing(edge.target);
   const tone = edgeTone(edge);
-  const title = edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type;
+  const title = edge.runtimeStatus ?? (edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type);
   const display = mobile.matches && edge.type.startsWith('via ') ? 'API' : title.length > 24 ? `${title.slice(0, 23)}…` : title;
   const width = display.length * 5.6 + 13;
   const group = shape('g', { class: `graph-edge${missing ? ' is-unresolved' : ''}`, role: 'button', tabindex: 0,
     'aria-label': `${nameOf(edge.source)} ${title} ${nameOf(edge.target)}`, 'data-tone': tone });
+  if (edge.runtimeStatus) group.dataset.runtimeStatus = edge.runtimeStatus;
   group.append(shape('title', {}, edge.description ?? `${edge.source} ${edge.type} ${edge.target}`));
   group.append(shape('path', { class: 'edge-hit', d: geometry.path }));
   group.append(shape('path', { class: 'edge-path', d: geometry.path, 'marker-end': `url(#arrow-${missing ? 'amber' : tone})` }));
@@ -1038,7 +1086,7 @@ function drawEdge(edge, index, offset) {
 }
 
 function renderGraph() {
-  const { members, edges, hidden, context } = filtered(scopeData());
+  const { members, edges, hidden, context } = analysis.overlay(filtered(scopeData()));
   const storage = usageRef && isResource(usageRef);
   layout = layoutGraph(members, edges, mobile.matches, usageRef ? undefined : scope, storage ? usageRef : undefined);
   const parallel = new Set();
@@ -1062,6 +1110,7 @@ function renderGraph() {
   get('graph-status').textContent = hidden !== undefined ? `${hidden} hidden · ${context.size} kept for context` : members.length || !model.loaded ? '' : 'No components in this catalog';
   const legend = get('legend');
   legend.replaceChildren();
+  if (analysis.mode === 'runtime') legend.append(html('span', 'Observed status on calls; unresolved observations are listed separately.'));
   for (const [label, tone, show] of [
     [scope ? 'API connection' : 'API binding', 'blue', edges.some(edge => edgeTone(edge) === 'blue')],
     ['Declared relation', 'teal', edges.some(edge => edgeTone(edge) === 'teal')],
@@ -1255,16 +1304,23 @@ function renderFrontend(panel) {
 }
 
 function render() {
-  const client = !usageRef && mode !== 'architecture';
+  if (!analysis.diagram && relation?.runtimeStatus) relation = edgesById.get(relation.id) ?? null;
+  const analytical = Boolean(analysis.mode);
+  const analysisElement = get('analysis-panel');
+  analysisElement.hidden = !analytical;
+  analysisElement.classList.toggle('client-diagram', analytical && analysis.diagram);
+  analysisElement.replaceChildren();
+  if (analytical) analysis.render(analysisElement);
+  const client = !analytical && !usageRef && mode !== 'architecture';
   const diagram = client && mode === 'frontend' && clientRoot && settings().diagram;
   const panel = get('frontend-panel');
   panel.hidden = !client;
   panel.classList.toggle('client-diagram', Boolean(diagram));
   panel.replaceChildren();
-  const graphVisible = model.loaded && (!client || diagram);
+  const graphVisible = model.loaded && (analytical ? analysis.diagram : !client || diagram);
   get('graph').toggleAttribute('hidden', !graphVisible);
   get('canvas-controls').hidden = !graphVisible;
-  get('legend').hidden = client && !diagram;
+  get('legend').hidden = analytical ? !analysis.diagram : client && !diagram;
   renderNavigator();
   renderResearch();
   renderBreadcrumbs();
@@ -1273,7 +1329,7 @@ function render() {
     if (mode === 'frontend' && clientRoot && !diagram) panel.scrollTop = settings().scroll;
     updateClientSelection();
   }
-  if (!client || diagram) {
+  if ((!analytical && !client) || diagram || (analytical && analysis.diagram)) {
     renderGraph();
     const saved = diagram ? settings().camera : !usageRef && architectureCamera?.scope === scope ? architectureCamera.camera : undefined;
     if (saved) { camera = { ...saved }; applyCamera(); }
@@ -1283,6 +1339,7 @@ function render() {
 
 function installCatalog(catalog) {
   closeStep();
+  analysis.reset();
   model = catalog;
   searchEntries = searchIndex(catalog.nodes, catalog.edges);
   savedViews = viewStore(catalog.catalogId ?? catalog.snapshot?.snapshotId ?? catalog.versionId ?? '', {
@@ -1313,6 +1370,8 @@ function installCatalog(catalog) {
   currentLocation();
   get('architecture-mode').disabled = false;
   get('frontend-mode').disabled = false;
+  get('changes-mode').disabled = !model.loaded;
+  get('runtime-mode').disabled = !model.loaded;
 }
 
 get('open-catalog').addEventListener('click', () => get('catalog-file').click());
@@ -1330,7 +1389,7 @@ get('catalog-file').addEventListener('change', async event => {
     let catalog;
     if (staticCatalog) {
       const text = await readLocal(file);
-      catalog = { ...await staticCatalog.parse(text), catalogId: await fingerprint(text) };
+      catalog = { ...await staticCatalog.parse(text, true), catalogId: await fingerprint(text) };
     }
     else {
       const response = await fetch('./api/open-catalog', { method: 'POST', headers: { 'Content-Type': 'application/yaml' }, body: file });
@@ -1369,14 +1428,17 @@ get('journey-file').addEventListener('change', async event => {
 });
 
 get('search').addEventListener('input', () => { if (model) renderNavigator(); });
-get('architecture-mode').addEventListener('click', () => openScope(scope));
-get('frontend-mode').addEventListener('click', () => openClient(selected ?? scope ?? clientRoot));
+get('architecture-mode').addEventListener('click', () => { if (analysis.mode) analysis.reset(); openScope(scope); });
+get('frontend-mode').addEventListener('click', () => { if (analysis.mode) analysis.reset(); openClient(selected ?? scope ?? clientRoot); });
+get('changes-mode').addEventListener('click', () => openAnalysis('changes'));
+get('runtime-mode').addEventListener('click', () => openAnalysis('runtime'));
 get('open-step').addEventListener('click', openStep);
 get('close-usage').addEventListener('click', () => showUsage(null));
 get('close-step').addEventListener('click', () => closeStep(true));
 get('step-current').addEventListener('click', () => { proposed = false; renderStep(); });
 get('step-proposed').addEventListener('click', () => { proposed = true; renderStep(); });
 get('step-preview').addEventListener('keydown', event => { if (event.key === 'Escape') closeStep(true); });
+get('analysis-panel').addEventListener('keydown', event => { if (event.key === 'Escape') { analysis.close(); get('view-title').focus(); } });
 get('fit').addEventListener('click', fit);
 get('zoom-in').addEventListener('click', () => zoom(0.8));
 get('zoom-out').addEventListener('click', () => zoom(1.25));
@@ -1436,6 +1498,7 @@ try {
     const catalog = model;
     readSiteFile(journeyPath, location.href, '.json').then(text => {
       attachJourneys(JSON.parse(text), catalog);
+      if (model === catalog) model.demo = true;
     }).catch(failure => {
       if (catalog === model) { journeyError = failure.message; renderScenarios(); }
     });

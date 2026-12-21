@@ -98,9 +98,13 @@ export async function frontendImports(page, url, commercePath) {
   await panel.getByRole('combobox', { name: 'Frontend root' }).selectOption('component:alpha/detached');
   await panel.getByRole('button', { name: 'Open page view' }).click();
   await panel.getByText('No functional blocks declared for this page.').waitFor();
-  await load(stream([component('backend', 'alpha', 'service')]));
+  const backend = component('backend', 'alpha', 'service');
+  backend.metadata.description = '<b>Literal fixture text</b>';
+  await load(stream([backend]));
   await panel.getByText('No website, microfrontend or page in this manifest.').waitFor();
-  await nav.getByRole('button', { name: 'backend' }).waitFor();
+  await nav.getByRole('button', { name: 'backend' }).click();
+  await page.locator('#inspector').getByText('<b>Literal fixture text</b>', { exact: true }).waitFor();
+  assert.equal(await page.locator('#inspector b').count(), 0);
 }
 
 export async function researchRoute(page, url, staticUrl) {
@@ -197,6 +201,80 @@ export async function researchRoute(page, url, staticUrl) {
   }
 }
 
+export async function analyticsRoute(page, url, fixtures, commercePath) {
+  const fromSite = async name => (await page.request.get(new URL(name, fixtures).href)).body();
+  const upload = (locator, name, buffer) => locator.setInputFiles({ name, mimeType: name.endsWith('.json') ? 'application/json' : 'application/yaml', buffer });
+  for (const width of [1440, 390]) {
+    const requests = [];
+    const track = request => requests.push([request.method(), new URL(request.url()).origin]);
+    page.on('request', track);
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+    const panel = page.locator('#analysis-panel');
+    const client = page.locator('#frontend-panel');
+    const inspector = page.locator('#inspector');
+    await page.goto(url);
+    await page.locator('#frontend-mode').click();
+    await client.locator('.client-row').filter({ hasText: 'create-order-page' }).getByRole('button', { name: 'Open page view' }).click();
+    await client.locator('.page-block').filter({ hasText: 'discount-preview' }).getByRole('button', { name: /calls · customer-api/ }).click();
+    await inspector.getByRole('button', { name: 'Analyze response.tier', exact: true }).press('Enter');
+    await panel.getByText(/3 direct · .*2 pages · 2 owner groups/).waitFor();
+    await panel.locator('[data-impact-status=used] summary').filter({ hasText: 'loyalty-information' }).click();
+    await panel.getByRole('button', { name: 'component:demo/loyalty-information · calls · api:demo/customer-api', exact: true }).click();
+    await page.locator('#view-title').getByText('Page: customer-profile-page').waitFor();
+    await inspector.getByRole('button', { name: 'Analyze response.tier', exact: true }).waitFor();
+    const journeys = page.locator('#scenario-nav');
+    await journeys.getByRole('button', { name: 'Create order', exact: true }).click();
+    const step = inspector.getByRole('combobox', { name: 'Journey step' });
+    for (let index = 1; index < 17; index++) await step.selectOption(String(index));
+    await inspector.getByText('Condition: Only when notifications are enabled').waitFor();
+    await inspector.getByRole('button', { name: 'Exit journey' }).click();
+    await page.locator('#changes-mode').click();
+    await panel.getByRole('button', { name: 'Use current for After' }).click();
+    await panel.getByText('No changes between these versions.').waitFor();
+    const after = panel.locator('input[aria-label="Open After"]');
+    await upload(after, 'after.yaml', await fromSite('after.yaml'));
+    await panel.getByText('− removed · component:demo/order-details', { exact: true }).click();
+    await panel.getByRole('button', { name: 'Analyze impact (Before)', exact: true }).click();
+    assert.equal(await panel.getByRole('combobox', { name: 'Impact subject' }).inputValue(), 'component:demo/order-details');
+    await panel.getByRole('button', { name: 'Back to previous view' }).click();
+    await panel.locator('[data-change=source-only] summary').filter({ hasText: 'component:demo/loyalty-information' }).first().waitFor();
+    await panel.getByRole('button', { name: 'Swap sides' }).click();
+    await panel.getByText('+ added · component:demo/order-details', { exact: true }).waitFor();
+    await upload(after, 'broken.yaml', Buffer.from('*not-an-alias'));
+    await panel.getByRole('alert').waitFor();
+    await panel.getByText('+ added · component:demo/order-details', { exact: true }).waitFor();
+    await page.locator('#runtime-mode').click();
+    const evidence = panel.locator('input[aria-label="Open evidence JSON"]');
+    await upload(evidence, 'runtime.json', await fromSite('runtime.json'));
+    for (const status of ['confirmed', 'undeclared', 'not_observed', 'unresolved']) await panel.locator(`[data-runtime-status=${status}]`).waitFor();
+    await panel.getByText('unknown-target', { exact: true }).waitFor();
+    await panel.getByRole('combobox', { name: 'Runtime status' }).selectOption('unresolved');
+    assert.equal(await panel.locator('[data-runtime-status]').count(), 1);
+    await panel.getByRole('button', { name: 'Show runtime diagram' }).click();
+    await page.locator('#graph [data-runtime-status=undeclared]').waitFor();
+    await panel.getByRole('button', { name: 'Clear runtime' }).click();
+    await panel.getByText(/No observed evidence loaded/).waitFor();
+    await upload(evidence, 'broken.json', Buffer.from('{"version":"999"}'));
+    await panel.getByRole('alert').waitFor();
+    assert.ok(requests.every(([method, origin]) => method === 'GET' && origin === new URL(url).origin), JSON.stringify(requests.filter(([method, origin]) => method !== 'GET' || origin !== new URL(url).origin)));
+    page.off('request', track);
+    if (commercePath) {
+      await upload(page.locator('#catalog-file'), 'commerce.yaml', await readFile(commercePath));
+      await page.getByText('No journeys attached.').waitFor();
+      assert.equal(await panel.isVisible(), false);
+      await page.locator('#changes-mode').click();
+      await panel.getByText('After: Not loaded').waitFor();
+      await page.locator('#runtime-mode').click();
+      await upload(evidence, 'commerce-evidence.json', await readFile(new URL('../examples/commerce/arch.evidence.json', import.meta.url)));
+      await panel.locator('[data-runtime-status=confirmed]').waitFor();
+      await panel.locator('[data-runtime-status=undeclared]').waitFor();
+      await panel.locator('[data-runtime-status=unresolved]').waitFor();
+      assert.equal(await panel.locator('[data-runtime-status=not_observed]').count(), 0);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
   const browser = await chromium.launch(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {});
@@ -207,6 +285,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await frontendRoute(page, url);
       await frontendImports(page, url, process.env.COMMERCE_CATALOG);
       if (process.env.EXPLORER_RESEARCH) await researchRoute(page, url, url.includes('/explorer-') ? url : undefined);
+      if (process.env.EXPLORER_FIXTURES_URL) await analyticsRoute(page, url, process.env.EXPLORER_FIXTURES_URL, process.env.COMMERCE_CATALOG);
       await context.close();
       console.log(`Frontend route passed: ${url}`);
     }

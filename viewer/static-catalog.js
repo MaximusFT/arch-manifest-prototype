@@ -5,7 +5,7 @@ import { projectCatalogs, projectExplorer, validateRelationships, viewerModel } 
 const limit = 16 * 1024 * 1024;
 const encoder = new TextEncoder();
 
-export async function parse(text) {
+export async function parse(text, includeEntities = false) {
   if (encoder.encode(text).length > limit) throw new Error('Catalog exceeds 16 MiB');
   const entities = parseAllDocuments(text, { uniqueKeys: true, schema: 'core' }).map(document => {
     if (document.errors.length || document.warnings.length) throw new Error('Malformed YAML manifest');
@@ -23,7 +23,7 @@ export async function parse(text) {
     const digest = await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify([edge.source, edge.type, edge.target])));
     return [edge, `edge-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`];
   })));
-  return { loaded: true, ...viewerModel(projectExplorer(merged), edge => ids.get(edge)) };
+  return { loaded: true, ...viewerModel(projectExplorer(merged), edge => ids.get(edge)), ...(includeEntities ? { catalog: merged.entities } : {}) };
 }
 
 export async function open(path, location, includeText = false) {
@@ -47,6 +47,6 @@ export async function open(path, location, includeText = false) {
     text += decoder.decode(value, { stream: true });
   }
   text += decoder.decode();
-  const model = await parse(text);
+  const model = await parse(text, includeText);
   return includeText ? { model, text } : model;
 }

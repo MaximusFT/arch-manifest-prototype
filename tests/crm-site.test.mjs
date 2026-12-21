@@ -6,13 +6,25 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { parse as parseYaml, stringify } from 'yaml';
 import { buildCrmSite } from '../scripts/build-crm-site.mjs';
-import { mergeCatalogs } from '../src/catalog.ts';
+import { yamlBrowserAsset } from '../src/browser-assets.ts';
+import { diffCatalogs, mergeCatalogs } from '../src/catalog.ts';
+import { analyzeDrift } from '../src/drift.ts';
 import { buildExplorer } from '../src/explore.ts';
 import { viewerModel } from '../src/projection.ts';
 import { querySnapshot } from '../src/queries.ts';
 import { edgeId, loadSnapshot } from '../src/snapshot.ts';
-import { fingerprint, searchCatalog, searchIndex, validateJourneys, viewStore } from '../viewer/research.js';
+import { fingerprint, readLocal, searchCatalog, searchIndex, validateJourneys, viewStore } from '../viewer/research.js';
+import { impact } from '../viewer/impact.js';
 import { parseCatalogYaml } from '../src/yaml.ts';
+
+test('loopback YAML asset routing supports the bundled schema modules and rejects outside paths', async () => {
+  const path = yamlBrowserAsset('/vendor/yaml/dist/schema/yaml-1.1/timestamp.js');
+  assert.match(await readFile(path, 'utf8'), /timestamp/);
+  assert.equal(yamlBrowserAsset('/vendor/yaml/../index.js'), undefined);
+  assert.equal(yamlBrowserAsset('/vendor/yaml/%2e%2e/index.js'), undefined);
+  assert.equal(await readLocal({ size: 16 * 1024 * 1024, text: async () => 'boundary' }), 'boundary');
+  await assert.rejects(readLocal({ size: 16 * 1024 * 1024 + 1, text() { throw Error('Should not read this file'); } }), /exceeds 16 MiB/);
+});
 
 test('CRM build preloads combined YAML and shares projection with the Node viewer', async context => {
   const root = await mkdtemp(join(tmpdir(), 'arch-crm-'));
@@ -96,6 +108,37 @@ test('CRM build preloads combined YAML and shares projection with the Node viewe
   unavailable.write([{ name: 'Example', fragment: '#mode=frontend' }]);
   assert.equal(unavailable.volatile, true);
   assert.equal(unavailable.entries.length, 1);
+  const incident = new Map();
+  for (const edge of model.edges) for (const endpoint of new Set([edge.source, edge.target])) incident.set(endpoint, [...(incident.get(endpoint) ?? []), edge]);
+  const result = impact({ ref: 'api:demo/customer-api', operation: 'GetCustomer', direction: 'response', field: 'tier' }, nodeMap, incident);
+  assert.deepEqual(result.consumers.filter(item => item.level === 1).map(item => item.ref), ['component:demo/customer-summary', 'component:demo/discount-preview', 'component:demo/loyalty-information']);
+  assert.deepEqual([...new Set(result.consumers.map(item => item.page).filter(Boolean))].sort(), ['component:demo/create-order-page', 'component:demo/customer-profile-page']);
+  assert.equal(result.findings.find(item => item.ref === 'component:demo/customer-results').status, 'selected-not-used');
+  assert.equal(result.findings.find(item => item.ref === 'component:demo/purchase-history').status, 'details-unknown');
+  const load = file => import(pathToFileURL(join(root, file)).href);
+  const { projectCatalogs } = await load('projection.js');
+  const { compareCatalogs, edgeSourceOnly } = await load('compare.js');
+  const { compareRuntime } = await load('runtime.js');
+  const { default: validateEvidence } = await load('evidence-validator.js');
+  const after = await read('after.yaml');
+  const next = await parseCatalogYaml(after);
+  const afterSource = select(next, 'loyalty-information').spec.architecture.source;
+  assert.equal(after.split('\n')[afterSource.line - 1].trim(), 'name: loyalty-information');
+  const beforeProjection = projectCatalogs([parsed]);
+  const afterProjection = projectCatalogs([next]);
+  const report = compareCatalogs(beforeProjection, afterProjection);
+  assert.deepEqual(report, await diffCatalogs(parsed, next));
+  assert.deepEqual(compareCatalogs(afterProjection, beforeProjection), await diffCatalogs(next, parsed));
+  assert.deepEqual(report.entities.removed.map(entity => entity.metadata.name), ['order-details']);
+  assert.equal(report.entities.changed.find(change => change.after.metadata.name === 'loyalty-information').kind, 'source-only');
+  assert.ok(report.edges.changed.some(change => edgeSourceOnly(change.before, change.after)));
+  assert.ok(report.edges.changed.some(change => !edgeSourceOnly(change.before, change.after)));
+  const evidence = JSON.parse(await read('runtime.json'));
+  assert.equal(validateEvidence(evidence), true);
+  const runtime = compareRuntime(beforeProjection, evidence);
+  assert.deepEqual(runtime, await analyzeDrift([parsed], evidence));
+  assert.deepEqual(runtime.findings.map(finding => finding.status).sort(), ['confirmed', 'not_observed', 'undeclared', 'unresolved']);
+  assert.equal(validateEvidence({ ...evidence, version: '9' }), false);
   for (const path of ['../catalog.yaml', '//example.test/catalog.yaml', 'https://example.test/catalog.yaml']) {
     await assert.rejects(open(path, 'https://example.test/project/'), /relative YAML path/);
   }

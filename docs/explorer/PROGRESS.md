@@ -43,3 +43,16 @@ Revision: `Add declared journeys, catalog research and local views`. Stage 2 rem
 | C4 | PASS | Same route: second-tab journey and step, Back/Forward for filters, save/rename/reopen/delete, old fragment and denied storage fallback. Saved views are scoped to the exact version identity and store navigation, not YAML. |
 
 `npm run verify` (212 tests), `npm run test:package`, fresh `npm run demo:crm`, and browser routes passed. Add `EXPLORER_RESEARCH=1` to the stage 2 browser command and run Node with `--snapshot <static-directory>/snapshot.json`. Snapshot step `operation` is optional; prior manifests and IDs are unchanged when absent. The generated static sidecar uses a byte digest and is not attached by matching entity names.
+
+## 4. Impact, Changes and Runtime
+
+Revision: `Add local impact, changes and runtime analysis`. Stage 3 remote: `cf8ba3104b4e87b5c0925b45b92034f04c100947`.
+
+| ID | Status | Reproduction and result |
+| --- | --- | --- |
+| D1 | PASS | [Cedar test](../../tests/crm-site.test.mjs): three declared users of `GetCustomer` response `tier`, two pages and correct selected/unknown groups. [Browser route](../../scripts/check-explorer-browser.mjs): Discount Preview → tier → Impact → Loyalty Information's declaration. |
+| D2 | PASS | [Pure tests](../../tests/impact.test.mjs): exact API, path, direction, operation and case, diamond/alternative, cycle, depth truncation, event and ambiguous producers, no `part-of` dependency. |
+| D3 | PASS | Same Cedar pair produces identical CLI/library and browser comparison in both directions. Browser: identical inputs, source-only, removed component in Before Impact, swapped sides, malformed After leaves prior comparison. |
+| D4 | PASS | Same algorithm and schema for CLI/browser. Cedar exercises one of each status; Commerce exercises confirmed, undeclared and unresolved, with no false not-observed. Browser filter, observed diagram, clear and bad evidence pass. |
+
+`npm run verify` (215 tests), isolated `npm run test:package`, fresh `npm run demo:crm`, `git diff --check`, and Edge B–D routes in both builds passed. DOM test asserts no POST or off-origin request during secondary imports and literal display of markup. File boundary and disallowed path checks run in the focused test. Add `EXPLORER_FIXTURES_URL=<static-root-url>` to the stage 3 browser command. Changes and Runtime parse additional files locally in both builds. Runtime confirms calls for the supplied evidence set only.

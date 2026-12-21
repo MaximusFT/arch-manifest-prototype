@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { identity, projectCatalogs, validateRelationships } from './projection.ts';
+import { projectCatalogs, validateRelationships } from './projection.ts';
+import { compareCatalogs } from './compare.ts';
 import { Ajv } from 'ajv';
 import {
   FieldFormatEntityPolicy,
@@ -142,61 +143,8 @@ export async function mergeCatalogs(inputs: readonly unknown[]) {
   return projectCatalogs(await Promise.all(inputs.map(validateCatalog)));
 }
 
-type Changes<Value> = {
-  added: Value[];
-  removed: Value[];
-  changed: { before: Value; after: Value }[];
-};
-
-function changes<Value>(before: Value[], after: Value[], key: (value: Value) => string): Changes<Value> {
-  const previous = new Map(before.map(value => [key(value), value]));
-  const next = new Map(after.map(value => [key(value), value]));
-  const result: Changes<Value> = { added: [], removed: [], changed: [] };
-  for (const reference of [...new Set([...previous.keys(), ...next.keys()])].sort()) {
-    const oldValue = previous.get(reference);
-    const newValue = next.get(reference);
-    if (oldValue === undefined && newValue !== undefined) result.added.push(newValue);
-    else if (newValue === undefined && oldValue !== undefined) result.removed.push(oldValue);
-    else if (oldValue !== undefined && newValue !== undefined && !isDeepStrictEqual(oldValue, newValue)) {
-      result.changed.push({ before: oldValue, after: newValue });
-    }
-  }
-  return result;
-}
-
-function entityContent(entity: CatalogEntity): CatalogEntity {
-  const content = structuredClone(entity);
-  Reflect.deleteProperty(content.spec.architecture, 'source');
-  for (const interaction of content.spec.architecture.interactions ?? []) delete interaction.source;
-  content.spec.architecture.interactions?.sort((left, right) => `${left.type}:${left.target}`.localeCompare(`${right.type}:${right.target}`, 'en'));
-  for (const field of ['dependsOn', 'providesApis', 'consumesApis'] as const) content.spec[field]?.sort();
-  if (content.metadata.annotations) {
-    delete content.metadata.annotations['backstage.io/source-location'];
-    if (!Object.keys(content.metadata.annotations).length) delete content.metadata.annotations;
-  }
-  return content;
-}
-
-export async function diffCatalogs(previous: unknown, next: unknown): Promise<{
-  entities: Omit<Changes<CatalogEntity>, 'changed'> & {
-    changed: { before: CatalogEntity; after: CatalogEntity; kind: 'source-only' | 'content' }[];
-  };
-  edges: Changes<ArchitectureEdge>;
-  contracts: Changes<ContractBinding>;
-  unresolved: { before: string[]; after: string[] };
-}> {
+export async function diffCatalogs(previous: unknown, next: unknown) {
   const before = await mergeCatalogs(Array.isArray(previous) && !previous.length ? [] : [previous]);
   const after = await mergeCatalogs(Array.isArray(next) && !next.length ? [] : [next]);
-  const entities = changes(before.entities, after.entities, identity);
-  return {
-    entities: {
-      ...entities,
-      changed: entities.changed.map(change => ({
-        ...change, kind: isDeepStrictEqual(entityContent(change.before), entityContent(change.after)) ? 'source-only' : 'content',
-      })),
-    },
-    edges: changes(before.edges, after.edges, edge => JSON.stringify([edge.source, edge.type, edge.target])),
-    contracts: changes(before.contracts, after.contracts, binding => binding.api),
-    unresolved: { before: before.unresolved, after: after.unresolved },
-  };
+  return compareCatalogs(before, after, isDeepStrictEqual);
 }
