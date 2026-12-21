@@ -14,6 +14,7 @@ spec:
   lifecycle: experimental
   owner: group:demo/workspace
   system: system:demo/cedar-crm
+  dependsOn: ['resource:demo/browser-diagnostics']
   architecture:
     version: '0.1'
     provenance: declared
@@ -21,6 +22,7 @@ spec:
     interactions:
       - { type: hosts, target: 'component:demo/customer-desk', provenance: declared, description: Load the customer workspace in the shell }
       - { type: hosts, target: 'component:demo/order-desk', provenance: declared, description: Load the order workspace in the shell }
+      - { type: uses, target: 'resource:demo/browser-diagnostics', provenance: declared }
 ---
 apiVersion: backstage.io/v1alpha1
 kind: Component
@@ -28,15 +30,197 @@ metadata: { name: customer-desk, namespace: demo, description: Search for custom
 spec:
   type: microfrontend
   lifecycle: experimental
-  owner: group:demo/workspace
+  owner: group:demo/customers-ui
   system: system:demo/cedar-crm
   subcomponentOf: component:demo/agent-console
-  consumesApis: ['api:demo/customer-api']
+  dependsOn: ['resource:demo/session-store']
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: workspace.yaml, line: 27 }
+    source: { path: workspace.yaml, line: 29 }
     interactions:
+      - { type: shares-state, target: 'resource:demo/session-store', provenance: declared }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: order-desk, namespace: demo, description: Search past purchases and place orders }
+spec:
+  type: microfrontend
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/agent-console
+  dependsOn: ['resource:demo/session-store']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 46 }
+    interactions:
+      - { type: shares-state, target: 'resource:demo/session-store', provenance: declared }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: purchase-history, namespace: demo, description: Display purchase history for a selected customer }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  system: system:demo/cedar-crm
+  subcomponentOf: component:demo/order-history-page
+  consumesApis: ['api:demo/order-api', 'api:demo/customer-api']
+  dependsOn: ['resource:demo/selected-customer']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 63 }
+    interactions:
+      - { type: reads, target: 'resource:demo/selected-customer', provenance: declared, dataCategories: [customerId] }
+      - { type: calls, target: 'api:demo/customer-api', provenance: declared, description: Resolve the customer for the purchase view }
+      - type: calls
+        target: api:demo/order-api
+        provenance: declared
+        operations:
+          - name: ListPurchases
+            request: { type: PurchaseFilter, format: JSON, selectedFields: [customerId] }
+            response: { type: PurchaseList, format: JSON, selectedFields: [orderId, total, status], usedFields: [orderId, total] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: customer-search-page, namespace: demo, description: Find and select a customer }
+spec:
+  type: page
+  lifecycle: experimental
+  owner: group:demo/customers-ui
+  subcomponentOf: component:demo/customer-desk
+  architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 89 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: customer-profile-page, namespace: demo, description: Review a selected customer and recent purchases }
+spec:
+  type: page
+  lifecycle: experimental
+  owner: group:demo/customers-ui
+  subcomponentOf: component:demo/customer-desk
+  architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 99 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: order-history-page, namespace: demo, description: Review purchase history and order details }
+spec:
+  type: page
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  subcomponentOf: component:demo/order-desk
+  architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 109 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: create-order-page, namespace: demo, description: Select products and place an order }
+spec:
+  type: page
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  subcomponentOf: component:demo/order-desk
+  architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 119 } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: navigation, namespace: demo, description: Select available workspace destinations }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/workspace
+  subcomponentOf: component:demo/agent-console
+  dependsOn: ['resource:demo/session-store', 'component:demo/design-system', 'component:demo/feature-flags']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 129 }
+    interactions:
+      - { type: reads, target: 'resource:demo/session-store', provenance: declared, dataCategories: [Session status, Workspace permissions] }
+      - { type: uses, target: 'component:demo/design-system', provenance: declared }
+      - { type: uses, target: 'component:demo/feature-flags', provenance: declared }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: authentication, namespace: demo, description: Maintain the declared workspace session state }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/workspace
+  subcomponentOf: component:demo/agent-console
+  dependsOn: ['resource:demo/session-store']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 147 }
+    interactions:
+      - { type: writes, target: 'resource:demo/session-store', provenance: declared, dataCategories: [Session status, Workspace permissions] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: customer-search, namespace: demo, description: Search for matching customer identifiers }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/customers-ui
+  subcomponentOf: component:demo/customer-search-page
+  consumesApis: ['api:demo/customer-api']
+  dependsOn: ['component:demo/api-client']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 163 }
+    interactions:
+      - { type: uses, target: 'component:demo/api-client', provenance: declared }
+      - type: calls
+        target: api:demo/customer-api
+        provenance: declared
+        operations:
+          - name: SearchCustomers
+            request: { type: CustomerSearch, selectedFields: [query] }
+            response: { type: CustomerMatches, selectedFields: [customerId, displayName], usedFields: [customerId, displayName] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: customer-results, namespace: demo, description: Display search results and retain the selected customer }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/customers-ui
+  subcomponentOf: component:demo/customer-search-page
+  consumesApis: ['api:demo/customer-api']
+  dependsOn: ['component:demo/customer-search', 'resource:demo/selected-customer']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 187 }
+    interactions:
+      - { type: writes, target: 'resource:demo/selected-customer', provenance: declared, dataCategories: [customerId] }
+      - type: calls
+        target: api:demo/customer-api
+        provenance: declared
+        operations:
+          - name: GetCustomer
+            response: { type: CustomerSummary, selectedFields: [displayName, tier], usedFields: [displayName] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: customer-summary, namespace: demo, description: Show the selected customer name and tier }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/customers-ui
+  subcomponentOf: component:demo/customer-profile-page
+  consumesApis: ['api:demo/customer-api']
+  dependsOn: ['resource:demo/selected-customer']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 210 }
+    interactions:
+      - { type: reads, target: 'resource:demo/selected-customer', provenance: declared, dataCategories: [customerId] }
       - type: calls
         target: api:demo/customer-api
         provenance: declared
@@ -52,35 +236,173 @@ spec:
 ---
 apiVersion: backstage.io/v1alpha1
 kind: Component
-metadata: { name: order-desk, namespace: demo, description: Search past purchases and place orders }
-spec:
-  type: microfrontend
-  lifecycle: experimental
-  owner: group:demo/workspace
-  system: system:demo/cedar-crm
-  subcomponentOf: component:demo/agent-console
-  architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 55 } }
----
-apiVersion: backstage.io/v1alpha1
-kind: Component
-metadata: { name: purchase-history, namespace: demo, description: Display purchase history for a selected customer }
+metadata: { name: loyalty-information, namespace: demo, description: Explain the customer's loyalty tier }
 spec:
   type: module
   lifecycle: experimental
-  owner: group:demo/workspace
-  system: system:demo/cedar-crm
-  subcomponentOf: component:demo/order-desk
-  consumesApis: ['api:demo/order-api', 'api:demo/customer-api']
+  owner: group:demo/customers-ui
+  subcomponentOf: component:demo/customer-profile-page
+  consumesApis: ['api:demo/customer-api']
+  dependsOn: ['component:demo/design-system']
   architecture:
     version: '0.1'
     provenance: declared
-    source: { path: workspace.yaml, line: 66 }
+    source: { path: workspace.yaml, line: 239 }
     interactions:
-      - { type: calls, target: 'api:demo/customer-api', provenance: declared, description: Resolve the customer for the purchase view }
+      - { type: uses, target: 'component:demo/design-system', provenance: declared }
+      - { type: calls, target: 'api:demo/customer-api', provenance: declared, operations: [{ name: GetCustomer, response: { type: CustomerSummary, selectedFields: [tier], usedFields: [tier] } }] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: recent-purchases, namespace: demo, description: Show a compact purchase list when opened }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/customers-ui
+  subcomponentOf: component:demo/customer-profile-page
+  consumesApis: ['api:demo/order-api']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 257 }
+    interactions:
       - type: calls
         target: api:demo/order-api
         provenance: declared
         operations:
           - name: ListPurchases
-            request: { type: PurchaseFilter, format: JSON, selectedFields: [customerId] }
-            response: { type: PurchaseList, format: JSON, selectedFields: [orderId, total, status], usedFields: [orderId, total] }
+            request: { type: PurchaseFilter, selectedFields: [customerId] }
+            response: { type: PurchaseList, selectedFields: [orderId, total, status], usedFields: [orderId, status] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: order-details, namespace: demo, description: Show the lines and status of one purchase }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  subcomponentOf: component:demo/order-history-page
+  consumesApis: ['api:demo/order-api']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 279 }
+    interactions:
+      - { type: calls, target: 'api:demo/order-api', provenance: declared, operations: [{ name: GetOrder, request: { type: OrderLookup, usedFields: [orderId] }, response: { type: OrderDetails, usedFields: [items, status] } }] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: product-selector, namespace: demo, description: List products and add a selection to the basket }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  subcomponentOf: component:demo/create-order-page
+  consumesApis: ['api:demo/catalog-api']
+  dependsOn: ['resource:demo/basket-store', 'component:demo/design-system']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 295 }
+    interactions:
+      - { type: uses, target: 'component:demo/design-system', provenance: declared }
+      - { type: writes, target: 'resource:demo/basket-store', provenance: declared, dataCategories: [Product identifiers, Quantities] }
+      - { type: calls, target: 'api:demo/catalog-api', provenance: declared, operations: [{ name: ListProducts, response: { type: ProductList, usedFields: [productId, name, price] } }] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: shopping-basket, namespace: demo, description: Summarize selected products and quantities }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  subcomponentOf: component:demo/create-order-page
+  dependsOn: ['resource:demo/basket-store']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 314 }
+    interactions:
+      - { type: reads, target: 'resource:demo/basket-store', provenance: declared, dataCategories: [Product identifiers, Quantities] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: discount-preview, namespace: demo, description: Estimate the discount for the selected customer and basket }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  subcomponentOf: component:demo/create-order-page
+  consumesApis: ['api:demo/customer-api', 'api:demo/pricing-api']
+  dependsOn: ['resource:demo/selected-customer', 'resource:demo/basket-store', 'component:demo/feature-flags']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 330 }
+    interactions:
+      - { type: reads, target: 'resource:demo/selected-customer', provenance: declared, dataCategories: [customerId] }
+      - { type: reads, target: 'resource:demo/basket-store', provenance: declared, dataCategories: [Product identifiers, Quantities] }
+      - { type: uses, target: 'component:demo/feature-flags', provenance: declared }
+      - { type: calls, target: 'api:demo/customer-api', provenance: declared, operations: [{ name: GetCustomer, request: { type: CustomerLookup, selectedFields: [customerId] }, response: { type: CustomerSummary, selectedFields: [tier], usedFields: [tier] } }] }
+      - { type: calls, target: 'api:demo/pricing-api', provenance: declared, operations: [{ name: EstimateDiscount, request: { type: DiscountDraft, selectedFields: [tier, items] }, response: { type: DiscountEstimate, usedFields: [discountAmount] } }] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: order-confirmation, namespace: demo, description: Submit the order and display its identifier and status }
+spec:
+  type: module
+  lifecycle: experimental
+  owner: group:demo/orders-ui
+  subcomponentOf: component:demo/create-order-page
+  consumesApis: ['api:demo/order-api']
+  dependsOn: ['resource:demo/selected-customer', 'resource:demo/basket-store', 'component:demo/api-client']
+  architecture:
+    version: '0.1'
+    provenance: declared
+    source: { path: workspace.yaml, line: 351 }
+    interactions:
+      - { type: reads, target: 'resource:demo/selected-customer', provenance: declared, dataCategories: [customerId] }
+      - { type: reads, target: 'resource:demo/basket-store', provenance: declared, dataCategories: [Product identifiers, Quantities] }
+      - { type: uses, target: 'component:demo/api-client', provenance: declared }
+      - type: calls
+        target: api:demo/order-api
+        provenance: declared
+        operations:
+          - name: CreateOrder
+            request: { type: OrderDraft, format: JSON, selectedFields: [customerId, items] }
+            response: { type: OrderReceipt, format: JSON, usedFields: [orderId, status] }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: design-system, namespace: demo, description: Shared presentation primitives }
+spec: { type: library, lifecycle: experimental, owner: 'group:demo/workspace', architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 377 } } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: api-client, namespace: demo, description: Common request serialization and error handling }
+spec: { type: library, lifecycle: experimental, owner: 'group:demo/workspace', architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 382 } } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata: { name: feature-flags, namespace: demo, description: Shared client feature toggle interface }
+spec: { type: library, lifecycle: experimental, owner: 'group:demo/workspace', architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 387 } } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: selected-customer, namespace: demo, description: Shared selected customer identifier }
+spec: { type: state, owner: 'group:demo/customers-ui', architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 392 } } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: basket-store, namespace: demo, description: Client-side selection of products and quantities }
+spec: { type: state, owner: 'group:demo/orders-ui', architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 397 } } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: session-store, namespace: demo, description: Shared workspace session context without session values }
+spec: { type: state, owner: 'group:demo/workspace', architecture: { version: '0.1', provenance: declared, source: { path: workspace.yaml, line: 402 } } }
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata: { name: browser-diagnostics, namespace: demo, description: Fictional external diagnostics dependency of the shell }
+spec: { type: external-service, owner: 'group:demo/external', architecture: { version: '0.1', provenance: declared, external: true, source: { path: workspace.yaml, line: 407 } } }

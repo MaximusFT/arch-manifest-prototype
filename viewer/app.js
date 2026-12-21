@@ -1,5 +1,8 @@
 import { layoutGraph, nodeHeight, nodeWidth, routeEdge } from './layout.js';
 import { registerTools } from './webmcp.js';
+import { frontendRoot, frontendRoots, frontendTree, layerOf, pageBlocks, projectFrontend } from './frontend.js';
+import { distanceFrom, fingerprint, readLocal, readSiteFile, searchCatalog, searchIndex, validateJourneys, viewStore } from './research.js';
+import { analysisPanel } from './analysis-panel.js';
 
 const get = id => document.getElementById(id);
 const svg = get('graph');
@@ -24,6 +27,103 @@ let drag;
 let staticCatalog;
 let previewOpen = false;
 let proposed = false;
+let mode = 'architecture';
+let clientRoot;
+let pageRef;
+let clientSettings = new Map();
+let pageScroll = new Map();
+let architectureCamera;
+let usageReturn;
+let journeys = [];
+let journeyStep = 0;
+let journeyReturn;
+let focusedOperation;
+let loadVersion = 0;
+let journeyError;
+let locationNotice;
+let savedViews;
+let searchEntries = [];
+let filters = {};
+let researchOpen = false;
+let viewsOpen = false;
+const filterKeys = ['system', 'owner', 'area', 'entity', 'edgeType', 'infra', 'direction', 'depth'];
+const analysis = analysisPanel({ html, button, detail, model: () => model, refresh: render, navigation: openAnalysisDeclaration });
+
+function openAnalysisDeclaration(ref, edge) {
+  const page = ancestors(ref).findLast(parent => nodes.get(parent)?.type === 'page');
+  if (page) {
+    openClient(page, true);
+    if (edge) selectEdge(edge); else selectNode(ref);
+  } else revealResult({ ref, edge });
+}
+
+function openAnalysis(next, subject) {
+  rememberPosition();
+  if (next === 'impact') analysis.openImpact(subject);
+  else analysis.open(next);
+  get('view-title').focus();
+}
+
+function matchesFilters() {
+  if (!Object.keys(filters).length) return () => true;
+  const focus = selected ?? relation?.source ?? scope ?? clientRoot;
+  const direction = filters.direction?.[0];
+  const bounded = filters.depth?.[0] || direction;
+  const distances = focus && bounded ? distanceFrom(focus, edgesByRef, Number(filters.depth?.[0] ?? 1), direction) : null;
+  const includes = (key, value) => !filters[key]?.length || filters[key].includes(value);
+  return (ref, edge) => {
+    const node = nodes.get(ref);
+    const area = filters.area ? frontendRoot(ref, nodes) ? 'Client' : isComponent(ref) ? 'Server or unclassified' : 'Contract or resource' : '';
+    return includes('system', node?.system ?? 'Unknown') && includes('owner', node?.owner ?? 'Unknown') &&
+      includes('entity', node?.type ?? node?.kind ?? 'Unresolved') && includes('area', area) && (!distances || distances.has(ref)) &&
+      (!edge || (includes('edgeType', edge.type) && includes('infra', layerOf(edge, nodes.get(edge.target)) === 'infrastructure' ? 'Infrastructure' : 'Other') &&
+        (!focus || !direction || (direction === 'incoming' ? edge.source !== focus : edge.target !== focus))));
+  };
+}
+
+function filtered(data) {
+  if (!Object.keys(filters).length || scenario) return data;
+  const matches = matchesFilters();
+  const active = new Set(data.members.filter(ref => matches(ref)));
+  const context = new Set([scope, usageRef, clientRoot, pageRef]);
+  const edges = data.edges.filter(edge => {
+    const declarations = edge.evidenceIds ? edge.evidenceIds.map(id => edgesById.get(id)).filter(Boolean) : [edge];
+    const subject = filters.direction?.[0] === 'incoming' ? 'target' : 'source';
+    return declarations.some(declaration => matches(declaration[subject], declaration));
+  });
+  for (const edge of edges) { context.add(edge.source); context.add(edge.target); }
+  if (data.rows) {
+    const visible = new Set(data.rows.map(row => row.node.ref));
+    for (const ref of [...active, ...context]) if (visible.has(ref)) {
+      for (const parent of ancestors(ref)) if (visible.has(parent)) context.add(parent);
+    }
+  }
+  const members = data.members.filter(ref => active.has(ref) || context.has(ref));
+  return { ...data, edges, members, hidden: data.members.length - members.length, context: new Set(members.filter(ref => !active.has(ref))) };
+}
+
+function settings() {
+  if (!clientSettings.has(clientRoot)) {
+    const rows = frontendTree(clientRoot, nodes).rows;
+    const collapsed = new Set(rows.length > 40 ? rows.filter(({ node }) => ['microfrontend', 'page'].includes(node.type) && node.ref !== clientRoot).map(({ node }) => node.ref) : []);
+    clientSettings.set(clientRoot, { collapsed, layer: 'all', diagram: false, scroll: 0 });
+  }
+  return clientSettings.get(clientRoot);
+}
+
+function frontendData() {
+  return projectFrontend(clientRoot, nodes, edgesByRef, settings().collapsed, settings().layer);
+}
+
+function rememberPosition() {
+  if (usageRef || analysis.mode) return;
+  if (mode === 'architecture') architectureCamera = { scope, camera: camera && { ...camera } };
+  if (mode === 'frontend' && clientRoot) {
+    if (settings().diagram) settings().camera = camera && { ...camera };
+    else settings().scroll = get('frontend-panel').scrollTop;
+  }
+  if (mode === 'page' && pageRef && !get('frontend-panel').hidden) pageScroll.set(pageRef, get('frontend-panel').scrollTop);
+}
 
 function html(tag, text, style) {
   const element = document.createElement(tag);
@@ -60,6 +160,7 @@ const scopeEdges = local => [...new Set([...local].flatMap(ref => edgesByRef.get
 function scopeData() {
   if (usageRef && isResource(usageRef)) return projectStorage(usageRef, edgesByRef);
   if (usageRef) return projectUsage(usageRef, edgesByRef);
+  if (mode === 'frontend') return frontendData();
   if (!scope) return { members: model.roots, edges: model.overview };
   const local = new Set([scope, ...nodes.get(scope).children]);
   const edges = scopeEdges(local);
@@ -68,28 +169,64 @@ function scopeData() {
 
 function currentLocation() {
   closeStep();
+  if (analysis.mode) analysis.reset();
   const query = new URLSearchParams(location.hash.slice(1));
   const requested = query.get('scope');
   scope = requested && isComponent(requested) ? requested : null;
   const usage = query.get('usage');
   usageRef = usage && ((projectUsage && isComponent(usage)) || (projectStorage && isResource(usage))) ? usage : null;
   const candidate = query.get('node');
-  selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : usageRef ?? scope;
-  relation = null;
+  filters = Object.fromEntries(filterKeys.map(key => [key, query.getAll(`f-${key}`).slice(0, 30).filter(value => value.length <= 150 &&
+    (key !== 'depth' || /^[1-5]$/.test(value)) && (key !== 'direction' || ['incoming', 'outgoing'].includes(value))) ]).filter(([, values]) => values.length));
+  mode = ['frontend', 'page'].includes(query.get('mode')) ? query.get('mode') : 'architecture';
+  const root = query.get('root');
+  clientRoot = root && frontendRoot(root, nodes) ? root : undefined;
+  const page = query.get('page');
+  pageRef = nodes.get(page)?.type === 'page' ? page : undefined;
+  if (mode === 'page' && !pageRef) mode = 'frontend';
+  selected = candidate && (nodes.has(candidate) || edgesByRef.has(candidate)) ? candidate : usageRef ?? (mode === 'page' ? pageRef : mode === 'frontend' ? clientRoot : scope);
+  relation = edgesById.get(query.get('edge')) ?? null;
+  if (relation) selected = null;
+  focusedOperation = query.get('op');
+  const journey = query.get('journey');
+  scenario = journeys.find(entry => entry.id === journey) ?? null;
+  journeyStep = Number(query.get('step') ?? 0);
+  const invalidStep = scenario && (!Number.isInteger(journeyStep) || journeyStep < 0 || journeyStep >= scenario.steps.length);
+  locationNotice = (requested && !scope) || (candidate && !nodes.has(candidate) && !edgesByRef.has(candidate)) || (query.has('edge') && !relation) || (journey && (!scenario || invalidStep)) || (root && !clientRoot) || (page && !pageRef)
+    ? 'Some selections are unavailable. Open the matching manifest or return to Architecture.' : '';
+  if (invalidStep) journeyStep = 0;
+  if (scenario) applyJourneyStep(journeyStep);
   render();
 }
 
-function storeLocation(push) {
+function viewFragment() {
   const query = new URLSearchParams();
   if (scope) query.set('scope', scope);
   if (usageRef) query.set('usage', usageRef);
-  if (selected && selected !== (usageRef ?? scope)) query.set('node', selected);
-  history[push ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${location.search}${query.size ? `#${query}` : ''}`);
+  if (mode !== 'architecture') {
+    query.set('mode', mode);
+    if (clientRoot) query.set('root', clientRoot);
+    if (mode === 'page' && pageRef) query.set('page', pageRef);
+  }
+  if (selected) query.set('node', selected);
+  if (relation?.id) query.set('edge', relation.id);
+  if (focusedOperation && relation?.operations?.some(operation => operation.name === focusedOperation)) query.set('op', focusedOperation);
+  if (scenario) { query.set('journey', scenario.id); query.set('step', journeyStep); }
+  for (const key of filterKeys) for (const value of filters[key] ?? []) query.append(`f-${key}`, value);
+  return query.size ? `#${query}` : '';
+}
+
+function storeLocation(push) {
+  history[push ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${location.search}${viewFragment()}`);
 }
 
 function openScope(ref) {
   closeStep();
-  const changed = scope !== ref || Boolean(usageRef);
+  scenario = null;
+  locationNotice = '';
+  const changed = scope !== ref || Boolean(usageRef) || mode !== 'architecture';
+  rememberPosition();
+  mode = 'architecture';
   usageRef = null;
   scope = ref;
   selected = ref;
@@ -99,12 +236,40 @@ function openScope(ref) {
   if (mobile.matches) get('view-title').scrollIntoView({ block: 'start' });
 }
 
+function openClient(ref, page = false) {
+  closeStep();
+  scenario = null;
+  locationNotice = '';
+  rememberPosition();
+  usageRef = null;
+  const roots = frontendRoots(nodes);
+  clientRoot = frontendRoot(ref, nodes) ?? (roots.length === 1 ? roots[0].ref : undefined);
+  if (ref && roots.some(root => root.ref === ref)) clientRoot = ref;
+  pageRef = page ? ref : undefined;
+  mode = page ? 'page' : 'frontend';
+  selected = ref ?? clientRoot;
+  relation = null;
+  storeLocation(true);
+  render();
+  get('view-title').focus();
+}
+
+function openHosted(ref) {
+  openClient(ref);
+  clientRoot = ref;
+  storeLocation(false);
+  render();
+}
+
 function showUsage(ref) {
   closeStep();
+  rememberPosition();
   const previous = usageRef;
+  if (!previous && ref) usageReturn = { selected, relation };
   usageRef = ref;
-  selected = ref ?? previous;
-  relation = null;
+  selected = ref ?? usageReturn?.selected ?? previous;
+  relation = ref ? null : usageReturn?.relation ?? null;
+  if (!ref) usageReturn = undefined;
   storeLocation(true);
   render();
   get('view-title').focus();
@@ -114,32 +279,54 @@ function selectNode(ref) {
   closeStep();
   selected = ref;
   relation = null;
+  focusedOperation = undefined;
   storeLocation(false);
   updateSelection();
+  updateClientSelection();
   renderInspector();
   if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
 }
 
-function selectEdge(edge, scroll = true) {
+function selectEdge(edge, scroll = true, operation) {
   if (edge.id !== model.preview?.edgeId) closeStep();
   relation = edge;
+  focusedOperation = operation;
   selected = null;
   storeLocation(false);
   updateSelection();
+  updateClientSelection();
   renderInspector();
   if (scroll && mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
 }
 
 function openReference(ref) {
+  if (!usageRef && mode !== 'architecture' && frontendRoot(ref, nodes) === clientRoot && nodes.has(ref)) { selectNode(ref); return; }
   if (isComponent(ref)) openScope(ref);
   else selectNode(ref);
 }
 
 function renderNavigator() {
-  const query = get('search').value.trim().toLowerCase();
-  const matches = query ? model.nodes.filter(node => node.kind === 'Component' && `${node.ref} ${node.type}`.toLowerCase().includes(query)).map(node => node.ref) : model.roots;
+  const query = get('search').value.trim();
   const list = get('components');
   list.replaceChildren();
+  const accepts = matchesFilters();
+  if (query) {
+    const { hits, total, hidden } = searchCatalog(searchEntries, query, accepts);
+    const results = html('div', undefined, 'search-results');
+    results.append(html('p', `${total} matches · ${hidden} filtered · ${hits.length} shown`, 'empty'));
+    for (const [kind, entries] of Map.groupBy(hits, entry => entry.group)) {
+      const group = detail(results, `${kind} (${entries.length})`);
+      for (const hit of entries) {
+        group.append(button(hit.label, () => revealResult(hit)));
+        const path = ancestors(hit.ref).map(nameOf).join(' / ');
+        if (path) group.append(html('p', path, 'result-path'));
+      }
+    }
+    if (!hits.length) results.append(button('Reset search and filters', resetResearch));
+    list.append(results);
+    return;
+  }
+  const matches = model.roots.filter(ref => accepts(ref) || ref === scope || ref === clientRoot);
   for (const ref of matches) {
     const link = button(undefined, () => openScope(ref), 'nav-button');
     link.title = ref;
@@ -156,6 +343,105 @@ function renderNavigator() {
     list.append(link);
   }
   if (!matches.length) list.append(html('p', query ? 'No matching components' : 'No components', 'empty'));
+}
+
+function revealResult({ ref, edge, operation }) {
+  if (mode !== 'architecture' && frontendRoot(ref, nodes)) {
+    if (mode !== 'frontend' || frontendRoot(ref, nodes) !== clientRoot) openClient(ref);
+    for (const parent of ancestors(ref)) settings().collapsed.delete(parent);
+    if (edge) revealClientEdge(edge, operation);
+    else { selectNode(ref); render(); }
+  } else if (edge) {
+    showView({ edgeId: edge.id });
+    if (operation) selectEdge(edge, false, operation);
+  } else if (isComponent(ref)) openScope(ref);
+  else selectNode(ref);
+}
+
+function resetResearch() {
+  filters = {};
+  get('search').value = '';
+  storeLocation(true);
+  render();
+}
+
+function renderResearch() {
+  const panel = get('research-tools');
+  panel.replaceChildren();
+  if (!model.loaded) return;
+  const disclosure = html('details');
+  disclosure.open = researchOpen;
+  disclosure.addEventListener('toggle', () => { researchOpen = disclosure.open; });
+  disclosure.append(html('summary', `Filters${Object.keys(filters).length ? ` (${Object.keys(filters).length} active)` : ''}`));
+  const values = key => [...new Set(model.nodes.map(node => node[key] ?? 'Unknown'))].sort();
+  const labels = [
+    ['system', 'System', values('system')], ['owner', 'Owner', values('owner')], ['area', 'Area', ['Client', 'Server or unclassified', 'Contract or resource']],
+    ['entity', 'Entity type', [...new Set(model.nodes.map(node => node.type ?? node.kind))].sort()], ['edgeType', 'Relation type', [...new Set(model.edges.map(edge => edge.type))].sort()],
+    ['infra', 'Dependencies', ['Infrastructure', 'Other']], ['direction', 'Direction from focus', ['incoming', 'outgoing']], ['depth', 'Depth from focus', ['1', '2', '3', '4', '5']],
+  ];
+  for (const [key, label, options] of labels) {
+    const field = html('label', label);
+    const select = html('select');
+    select.multiple = !['depth', 'direction'].includes(key);
+    if (select.multiple) select.size = Math.min(3, options.length || 1);
+    else { const option = html('option', 'Any'); option.value = ''; select.append(option); }
+    for (const value of options) {
+      const option = html('option', value);
+      option.value = value;
+      option.selected = filters[key]?.includes(value) ?? false;
+      select.append(option);
+    }
+    select.addEventListener('change', () => {
+      const chosen = [...select.selectedOptions].map(option => option.value).filter(Boolean);
+      if (chosen.length) filters[key] = chosen; else delete filters[key];
+      researchOpen = true;
+      storeLocation(true);
+      render();
+      [...panel.querySelectorAll('select')].find(control => control.dataset.filter === key)?.focus();
+    });
+    select.dataset.filter = key;
+    field.append(select);
+    disclosure.append(field);
+  }
+  disclosure.append(button('Reset all', resetResearch));
+  if (Object.keys(filters).length && (selected || relation) && !matchesFilters()(selected ?? relation.source, relation)) {
+    disclosure.append(html('p', 'The inspection selection is retained even if hidden. Reset all to restore it.', 'empty'));
+  }
+  panel.append(disclosure);
+  const views = html('details');
+  views.open = viewsOpen;
+  views.addEventListener('toggle', () => { viewsOpen = views.open; });
+  views.append(html('summary', 'View links and bookmarks'));
+  const notice = html('p', 'Open the same manifest before following a local catalog link.', 'empty');
+  views.append(button('Copy view link', async () => {
+    const url = new URL(location.pathname, location.origin);
+    const manifest = new URLSearchParams(location.search).get('manifest');
+    if (manifest !== null && /^(?:(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.ya?ml)?$/.test(manifest)) url.searchParams.set('manifest', manifest);
+    url.hash = viewFragment();
+    try { await navigator.clipboard.writeText(url.href); notice.textContent = 'Link copied. Open the same manifest in the other tab.'; }
+    catch { notice.textContent = 'Clipboard unavailable. Copy the address from the browser.'; }
+  }), notice);
+  const name = html('input');
+  name.maxLength = 80;
+  name.setAttribute('aria-label', 'View name');
+  views.append(name, button('Save view', () => {
+    if (!name.value.trim()) { name.focus(); return; }
+    savedViews.write([...savedViews.entries.filter(entry => entry.name !== name.value.trim()), { name: name.value.trim(), fragment: viewFragment() }]);
+    viewsOpen = true; renderResearch();
+  }));
+  for (const [index, entry] of savedViews.entries.entries()) {
+    const row = html('div', undefined, 'saved-view');
+    row.append(button(entry.name, () => { history.pushState(null, '', `${location.pathname}${location.search}${entry.fragment}`); currentLocation(); }),
+      button('Rename', () => {
+        if (!name.value.trim() || savedViews.entries.some(other => other !== entry && other.name === name.value.trim())) { name.focus(); return; }
+        savedViews.write(savedViews.entries.map((other, offset) => offset === index ? { ...other, name: name.value.trim() } : other)); renderResearch();
+      }), button('Delete', () => { savedViews.write(savedViews.entries.filter(other => other !== entry)); renderResearch(); }));
+    views.append(row);
+  }
+  if (savedViews.entries.length) views.append(button('Clear saved views', () => { savedViews.write([]); renderResearch(); }));
+  else views.append(html('p', 'No saved views for this catalog version.', 'empty'));
+  if (savedViews.volatile) views.append(html('p', 'Storage unavailable. Views are kept in this tab only.', 'empty'));
+  panel.append(views);
 }
 
 async function querySnapshot(tool, args = {}) {
@@ -192,37 +478,76 @@ function showView(input = {}) {
 
 function renderScenarios() {
   const nav = get('scenario-nav');
-  nav.hidden = !model.snapshot?.scenarios.length;
+  nav.hidden = !model.loaded;
   if (nav.hidden) { nav.replaceChildren(); return; }
-  nav.replaceChildren(html('h2', 'Scenarios'));
-  for (const entry of model.snapshot.scenarios) {
-    nav.append(button(entry.title, async () => {
-      try {
-        scenario = await querySnapshot('get_scenario', { id: entry.id });
-        openScope(scenario.scope);
-        if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
-      } catch {
-        get('graph-status').textContent = 'Could not load the scenario';
-      }
-    }, 'scenario-button'));
-  }
+  nav.replaceChildren(html('h2', 'Journeys'));
+  for (const entry of journeys) nav.append(button(entry.title, () => startJourney(entry), 'scenario-button'));
+  if (!journeys.length) nav.append(html('p', 'No journeys attached.', 'empty'));
+  if (model.catalogId) nav.append(button('Open journeys JSON', () => get('journey-file').click()));
+  if (journeyError) nav.append(html('p', journeyError, 'catalog-error'));
+}
+
+function applyJourneyStep(index) {
+  const step = scenario.steps[index];
+  const edge = edgesById.get(step.edge.id);
+  if (!edge) return;
+  mode = 'architecture';
+  usageRef = null;
+  scope = edge.type === 'part-of' && isComponent(edge.target) ? edge.target : isComponent(edge.source) ? edge.source : scenario.scope;
+  selected = null;
+  focusedOperation = step.operation ?? (edge.operations?.length === 1 ? edge.operations[0].name : undefined);
+  relation = edge;
+  journeyStep = index;
+}
+
+function moveJourney(index) {
+  if (!scenario || index < 0 || index >= scenario.steps.length) return;
+  applyJourneyStep(index);
+  storeLocation(true);
+  render();
+  get('inspector').querySelector('.scenario-detail h3')?.focus();
+}
+
+function startJourney(entry) {
+  if (!scenario) { rememberPosition(); journeyReturn = viewFragment(); }
+  locationNotice = '';
+  scenario = entry;
+  moveJourney(0);
+  if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
+}
+
+function exitJourney() {
+  history.pushState(null, '', `${location.pathname}${location.search}${journeyReturn ?? ''}`);
+  journeyReturn = undefined;
+  currentLocation();
 }
 
 function renderScenario(panel) {
   if (!scenario) return;
-  const section = detail(panel, 'Declared scenario');
-  section.classList.add('scenario-detail');
-  section.append(html('p', scenario.title), button('Close scenario', () => { scenario = null; renderInspector(); }));
-  const list = html('ol', undefined, 'scenario-steps');
-  for (const step of scenario.steps) {
-    const item = html('li');
-    const control = button(step.title, () => showView({ edgeId: step.edge.id }));
-    if (relation?.id === step.edge.id) control.setAttribute('aria-current', 'step');
-    item.append(control);
-    if (step.condition) item.append(html('p', step.condition));
-    list.append(item);
+  const section = html('section', undefined, 'scenario-detail');
+  const title = html('h3', scenario.title);
+  title.tabIndex = -1;
+  const step = scenario.steps[journeyStep];
+  section.append(title, html('p', `Documented sequence · Step ${journeyStep + 1} of ${scenario.steps.length}`), html('h4', step.title));
+  if (step.condition) section.append(html('p', `Condition: ${step.condition}`));
+  const list = html('select');
+  list.setAttribute('aria-label', 'Journey step');
+  for (const [index, entry] of scenario.steps.entries()) {
+    const option = html('option', `${index + 1}. ${entry.title}`);
+    option.value = index;
+    list.append(option);
   }
-  section.append(list);
+  list.value = journeyStep;
+  list.addEventListener('change', () => moveJourney(Number(list.value)));
+  const previous = button('Previous', () => moveJourney(journeyStep - 1));
+  const next = button('Next', () => moveJourney(journeyStep + 1));
+  previous.disabled = journeyStep === 0;
+  next.disabled = journeyStep === scenario.steps.length - 1;
+  const toolbar = html('div', undefined, 'client-controls');
+  toolbar.append(previous, next, button('Restart', () => moveJourney(0)), button('Exit journey', exitJourney));
+  section.append(list, toolbar);
+  if (step.edge.operations?.length > 1 && !step.operation) section.append(html('p', 'This step does not identify an operation.'));
+  panel.append(section);
 }
 
 function renderChecks(panel) {
@@ -277,9 +602,32 @@ function renderBreadcrumbs() {
     } else breadcrumbs.append(button(nameOf(ref), () => openScope(ref)));
   }
   const storage = usageRef && isResource(usageRef);
+  get('architecture-mode').setAttribute('aria-pressed', String(!analysis.mode && mode === 'architecture'));
+  get('frontend-mode').setAttribute('aria-pressed', String(!analysis.mode && mode !== 'architecture'));
+  get('changes-mode').setAttribute('aria-pressed', String(analysis.mode === 'changes'));
+  get('runtime-mode').setAttribute('aria-pressed', String(analysis.mode === 'runtime'));
+  if (analysis.mode) {
+    const label = { impact: 'Impact', changes: 'Changes', runtime: 'Runtime' }[analysis.mode];
+    breadcrumbs.replaceChildren(button('Back to previous view', analysis.close));
+    get('view-title').textContent = label;
+    get('view-type').textContent = analysis.mode === 'runtime' ? 'EVIDENCE' : 'ANALYSIS';
+    get('close-usage').hidden = true;
+    get('open-step').hidden = true;
+    return;
+  }
+  if (!usageRef && mode !== 'architecture') {
+    breadcrumbs.replaceChildren(button('Architecture', () => openScope(scope)), html('span', '/'), button('Frontend', () => openClient(clientRoot)));
+    if (mode === 'page') breadcrumbs.append(html('span', '/'), html('span', nameOf(pageRef)));
+    get('view-title').textContent = mode === 'page' ? `Page: ${nameOf(pageRef)}` : clientRoot ? `Frontend: ${nameOf(clientRoot)}` : 'Frontend';
+    get('view-type').textContent = mode === 'page' ? 'PAGE' : 'FRONTEND';
+    get('close-usage').hidden = true;
+    get('open-step').hidden = true;
+    return;
+  }
   get('view-title').textContent = usageRef ? `${storage ? 'Storage' : 'Usage'}: ${nameOf(usageRef)}` : scope ? nameOf(scope) : 'System overview';
   get('view-type').textContent = storage ? 'STORAGE' : usageRef ? 'USAGE' : scope ? 'LLD' : 'HLD';
   get('close-usage').hidden = !usageRef;
+  get('close-usage').textContent = mode === 'page' ? 'Back to page' : mode === 'frontend' ? 'Back to frontend' : 'Back to architecture';
   get('open-step').hidden = !!usageRef || !model.preview || !scopeData().edges.some(edge => edge.id === model.preview.edgeId);
 }
 
@@ -464,6 +812,7 @@ function renderInspector() {
   const focusedUsage = usageRef && selected === usageRef && !relation;
   heading.append(html('h2', 'Inspector'), html('span', relation ? 'RELATION' : focusedUsage ? (isResource(usageRef) ? 'STORAGE' : 'USAGE') : selected ? 'ENTITY' : 'CATALOG', 'badge'));
   panel.replaceChildren(heading);
+  if (locationNotice) panel.append(html('p', locationNotice, 'warning'));
   if (focusedUsage) {
     if (isResource(usageRef)) renderStorage(panel);
     else renderUsage(panel);
@@ -473,7 +822,10 @@ function renderInspector() {
   if (relation) {
     const api = relation.type.startsWith('via ') ? relation.type.slice(4) : relation.target;
     panel.append(html('h3', relation.type.startsWith('via ') ? 'API binding' : relation.type));
-    if (relation.type.startsWith('via ')) panel.append(html('p', 'Summary of declared consumer/provider relationships.'));
+    if (relation.runtimeStatus === 'undeclared') panel.append(html('p', `Observed only · ${relation.observationId}. Not a catalog declaration.`));
+    else if (relation.runtimeStatus) panel.append(html('p', `Declared · ${relation.runtimeStatus} in the imported observation set.`));
+    else if (relation.evidenceIds?.length) panel.append(html('p', `Aggregated relation · ${relation.evidenceIds.length} supporting declarations. Not a direct call by the parent.`));
+    else panel.append(html('p', 'Declared'));
     if (relation.description) panel.append(html('p', relation.description));
     references(panel, 'Endpoints', [relation.source, relation.target]);
     if (relation.type === 'reads' || relation.type === 'writes') {
@@ -493,7 +845,7 @@ function renderInspector() {
       const section = detail(panel, 'Supporting declarations');
       for (const id of relation.evidenceIds) {
         const edge = edgesById.get(id);
-        if (edge) section.append(button(`${nameOf(edge.source)} · ${edge.type} · ${nameOf(edge.target)}`, () => showView({ edgeId: id })));
+        if (edge) section.append(button(`${nameOf(edge.source)} · ${edge.type} · ${nameOf(edge.target)}`, () => mode === 'frontend' ? revealClientEdge(edge) : showView({ edgeId: id })));
       }
     }
     return;
@@ -507,6 +859,8 @@ function renderInspector() {
     panel.append(html('h3', 'Declared architecture'));
     const connected = contracts.size ? [...contracts.values()].filter(contract => contract.status === 'resolved').length : 0;
     panel.append(html('p', `${model.roots.length} top-level components · ${connected} resolved API contracts`));
+    panel.append(html('p', `${model.nodes.filter(node => node.kind === 'Component').length} components in the imported catalog · ${journeys.length} journeys · ${analysis.observed ? 'observed evidence attached' : 'no observed evidence'}`));
+    if (journeys.length) detail(panel, 'Explore a business question').append(...journeys.map(entry => button(entry.title, () => startJourney(entry))));
     if (model.snapshot) panel.append(html('p', `Snapshot ${model.snapshot.snapshotId.slice(0, 12)} · ${model.snapshot.repositories.length} repositories`, 'ref'));
     references(panel, 'Unresolved references', [...edgesByRef.keys()].filter(isMissing).sort());
     renderChecks(panel);
@@ -515,6 +869,15 @@ function renderInspector() {
   panel.append(html('h3', nameOf(selected)), html('p', selected, 'ref'));
   if (!node && !contracts.has(selected)) renderMissingTarget(panel, selected);
   if (node?.description) panel.append(html('p', node.description));
+  if (isComponent(selected) || isResource(selected) || selected.startsWith('api:')) {
+    const ref = selected;
+    panel.append(button('Analyze impact', () => openAnalysis('impact', { ref }), 'usage-action'));
+  }
+  if (node?.type === 'page' && mode !== 'page') panel.append(button('Open page view', () => openClient(node.ref, true), 'usage-action'));
+  if (node && frontendRoot(node.ref, nodes) && mode === 'architecture') panel.append(button('Open frontend', () => openClient(node.ref), 'usage-action'));
+  if (node && mode === 'frontend' && ['website', 'microfrontend', 'page'].includes(node.type) && !frontendData().visible.has(node.ref)) {
+    panel.append(button('Open separate frontend branch', () => openHosted(node.ref), 'usage-action'));
+  }
   if (projectUsage && isComponent(selected)) {
     const ref = selected;
     panel.append(button('Who uses this component?', () => showUsage(ref), 'usage-action'));
@@ -571,9 +934,12 @@ function renderOperations(panel, edge) {
     return;
   }
   for (const [index, operation] of edge.operations.entries()) {
+    if (scenario && focusedOperation && focusedOperation !== operation.name) continue;
+    if (scenario && !focusedOperation && edge.operations.length > 1) return;
     const disclosure = html('details', undefined, 'operation');
-    disclosure.open = index === 0;
+    disclosure.open = focusedOperation ? focusedOperation === operation.name : index === 0;
     disclosure.append(html('summary', operation.name));
+    disclosure.append(button(`Analyze ${operation.name}`, () => openAnalysis('impact', { ref: edge.target, operation: operation.name })));
     for (const [label, direction, message] of [
       ['Request', `${nameOf(edge.source)} → ${nameOf(edge.target)}`, operation.request],
       ['Response', `${nameOf(edge.target)} → ${nameOf(edge.source)}`, operation.response],
@@ -589,6 +955,17 @@ function renderOperations(panel, edge) {
         if (value) fields.append(html('dt', name), html('dd', value));
       }
       card.append(fields);
+      const paths = [...new Set([...(message.schemaFields ?? []), ...(message.selectedFields ?? []), ...(message.usedFields ?? [])])];
+      if (paths.length) {
+        const list = html('ul');
+        for (const field of paths) {
+          const item = html('li');
+          const side = label.toLowerCase();
+          item.append(button(`Analyze ${side}.${field}`, () => openAnalysis('impact', { ref: edge.target, operation: operation.name, direction: side, field })));
+          list.append(item);
+        }
+        card.append(list);
+      }
     }
     if (operation.source) disclosure.append(html('p', `${operation.source.path}:${operation.source.line}`, 'ref'));
     section.append(disclosure);
@@ -700,11 +1077,12 @@ function drawEdge(edge, index, offset) {
   const geometry = routeEdge(layout, edge, mobile.matches, index, offset);
   const missing = isMissing(edge.source) || isMissing(edge.target);
   const tone = edgeTone(edge);
-  const title = edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type;
+  const title = edge.runtimeStatus ?? (edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type);
   const display = mobile.matches && edge.type.startsWith('via ') ? 'API' : title.length > 24 ? `${title.slice(0, 23)}…` : title;
   const width = display.length * 5.6 + 13;
   const group = shape('g', { class: `graph-edge${missing ? ' is-unresolved' : ''}`, role: 'button', tabindex: 0,
     'aria-label': `${nameOf(edge.source)} ${title} ${nameOf(edge.target)}`, 'data-tone': tone });
+  if (edge.runtimeStatus) group.dataset.runtimeStatus = edge.runtimeStatus;
   group.append(shape('title', {}, edge.description ?? `${edge.source} ${edge.type} ${edge.target}`));
   group.append(shape('path', { class: 'edge-hit', d: geometry.path }));
   group.append(shape('path', { class: 'edge-path', d: geometry.path, 'marker-end': `url(#arrow-${missing ? 'amber' : tone})` }));
@@ -716,7 +1094,7 @@ function drawEdge(edge, index, offset) {
 }
 
 function renderGraph() {
-  const { members, edges } = scopeData();
+  const { members, edges, hidden, context } = analysis.overlay(filtered(scopeData()));
   const storage = usageRef && isResource(usageRef);
   layout = layoutGraph(members, edges, mobile.matches, usageRef ? undefined : scope, storage ? usageRef : undefined);
   const parallel = new Set();
@@ -732,10 +1110,15 @@ function renderGraph() {
     defs.append(marker);
   }
   svg.replaceChildren(defs, ...edges.map((edge, index) => drawEdge(edge, index, parallel.has(edge.source) ? (edge.type === 'reads' ? -13 : 13) : 0)),
-    ...members.map(ref => drawNode(ref, layout.positions.get(ref))));
-  get('graph-status').textContent = members.length || !model.loaded ? '' : 'No components in this catalog';
+    ...members.map(ref => {
+      const node = drawNode(ref, layout.positions.get(ref));
+      if (context?.has(ref)) { node.classList.add('is-context'); node.setAttribute('aria-label', `${nameOf(ref)} (kept for context)`); }
+      return node;
+    }));
+  get('graph-status').textContent = hidden !== undefined ? `${hidden} hidden · ${context.size} kept for context` : members.length || !model.loaded ? '' : 'No components in this catalog';
   const legend = get('legend');
   legend.replaceChildren();
+  if (analysis.mode === 'runtime') legend.append(html('span', 'Observed status on calls; unresolved observations are listed separately.'));
   for (const [label, tone, show] of [
     [scope ? 'API connection' : 'API binding', 'blue', edges.some(edge => edgeTone(edge) === 'blue')],
     ['Declared relation', 'teal', edges.some(edge => edgeTone(edge) === 'teal')],
@@ -754,7 +1137,11 @@ function renderGraph() {
 }
 
 function updateSelection() {
-  for (const [key, element] of shapes) element.setAttribute('aria-pressed', String(key === selected || key === relation));
+  const nearby = scenario && relation ? new Set([relation.source, relation.target]) : mode === 'frontend' && selected ? new Set((edgesByRef.get(selected) ?? []).flatMap(edge => [edge, edge.source, edge.target])) : new Set();
+  for (const [key, element] of shapes) {
+    element.setAttribute('aria-pressed', String(key === selected || key === relation || Boolean(relation?.id && key?.id === relation.id)));
+    element.classList.toggle('is-related', nearby.has(key));
+  }
 }
 
 function applyCamera() {
@@ -781,19 +1168,202 @@ function graphPoint(event) {
   return new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.getScreenCTM().inverse());
 }
 
+function revealClientEdge(edge, operation) {
+  for (const ref of [...ancestors(edge.source), ...ancestors(edge.target)]) settings().collapsed.delete(ref);
+  selectEdge(edge, false, operation);
+  render();
+}
+
+function updateClientSelection() {
+  for (const control of get('frontend-panel').querySelectorAll('[data-client-ref], [data-client-edge]')) {
+    control.setAttribute('aria-pressed', String(control.dataset.clientRef === selected || Boolean(relation?.id && control.dataset.clientEdge === relation.id)));
+  }
+}
+
+function clientEdgeButton(edge) {
+  const operations = edge.operations?.map(operation => operation.name).join(', ');
+  const count = edge.evidenceIds ? ` · ${edge.evidenceIds.length} declarations` : '';
+  const control = button(`${edge.type} · ${nameOf(edge.target)}${operations ? ` · ${operations}` : ''}${count}`, () => selectEdge(edge));
+  control.title = `${edge.source} → ${edge.target}`;
+  if (edge.id) control.dataset.clientEdge = edge.id;
+  return control;
+}
+
+function renderPage(panel) {
+  const page = nodes.get(pageRef);
+  panel.append(html('p', page.description), html('p', page.owner, 'ref'));
+  const accepts = matchesFilters();
+  const blocks = pageBlocks(pageRef, nodes, edgesByRef).filter(({ node }) => accepts(node.ref));
+  if (!blocks.length) panel.append(html('p', 'No functional blocks declared for this page.', 'empty'));
+  const grid = html('div', undefined, 'page-blocks');
+  for (const { node, edges } of blocks) {
+    const card = html('article', undefined, 'page-block');
+    const title = button(node.name, () => selectNode(node.ref));
+    title.dataset.clientRef = node.ref;
+    const heading = html('h3');
+    heading.append(title);
+    card.append(heading, html('p', node.description), html('p', node.owner ?? 'Owner unknown', 'ref'));
+    const relations = html('ul');
+    for (const edge of edges.filter(edge => accepts(node.ref, edge))) {
+      const item = html('li');
+      item.append(clientEdgeButton(edge));
+      for (const operation of edge.operations ?? []) {
+        const fields = ['request', 'response'].flatMap(direction => (operation[direction]?.usedFields ?? []).map(field => `${direction}.${field}`));
+        item.append(html('p', fields.length ? `Used: ${fields.join(', ')}` : 'Used fields not declared'));
+      }
+      if (edge.type === 'calls' && !edge.operations?.length) item.append(html('p', 'Operation and fields not declared'));
+      relations.append(item);
+    }
+    if (edges.length > 4) {
+      const disclosure = html('details'); disclosure.open = true;
+      disclosure.append(html('summary', `${edges.length} connections`), relations); card.append(disclosure);
+    } else card.append(relations);
+    grid.append(card);
+  }
+  panel.append(grid);
+  const shell = nodes.get(clientRoot)?.type === 'website' ? clientRoot : undefined;
+  const shared = (edgesByRef.get(shell) ?? []).filter(edge => edge.source === shell && edge.type === 'uses');
+  if (shared.length) detail(panel, 'Application shell dependencies').append(...shared.map(clientEdgeButton));
+}
+
+function renderFrontend(panel) {
+  const roots = frontendRoots(nodes);
+  const controls = html('div', undefined, 'client-controls');
+  const choose = html('select');
+  choose.setAttribute('aria-label', 'Frontend root');
+  const options = [...roots];
+  if (clientRoot && !options.some(node => node.ref === clientRoot)) options.push(nodes.get(clientRoot));
+  choose.append(html('option', 'Choose an application'));
+  choose.options[0].value = '';
+  for (const root of options) {
+    const option = html('option', `${root.name} · ${root.ref}`);
+    option.value = root.ref;
+    choose.append(option);
+  }
+  choose.value = clientRoot ?? '';
+  choose.addEventListener('change', () => choose.value && (frontendRoot(choose.value, nodes) === choose.value ? openClient(choose.value) : openHosted(choose.value)));
+  controls.append(choose);
+  panel.append(controls);
+  if (!clientRoot) {
+    panel.append(html('p', roots.length ? 'Select an application, microfrontend or page.' : 'No website, microfrontend or page in this manifest.', 'empty'));
+    return;
+  }
+  const prefs = settings();
+  const data = filtered(frontendData());
+  const rerender = () => { prefs.scroll = panel.scrollTop; prefs.camera = undefined; render(); };
+  controls.append(button('Expand all', () => { prefs.collapsed.clear(); rerender(); }));
+  controls.append(button('Collapse groups', () => { prefs.collapsed = new Set(data.rows.filter(row => row.branch && row.node.ref !== clientRoot).map(row => row.node.ref)); rerender(); }));
+  controls.append(button(prefs.diagram ? 'Show list' : 'Show diagram', () => {
+    rememberPosition(); prefs.diagram = !prefs.diagram; render(); get('view-title').focus();
+  }));
+  const layer = html('select');
+  layer.setAttribute('aria-label', 'Frontend dependencies');
+  for (const [value, label] of [['all', 'All dependencies'], ['shared', 'Shared dependencies'], ['contracts', 'API and event connections'], ['infrastructure', 'Infrastructure']]) {
+    const option = html('option', label); option.value = value; layer.append(option);
+  }
+  layer.value = prefs.layer;
+  layer.addEventListener('change', () => { prefs.layer = layer.value; rerender(); });
+  controls.append(layer);
+  if (prefs.diagram) return;
+  const groups = html('div', undefined, 'client-groups');
+  const tree = detail(groups, 'Logical composition');
+  for (const { node, depth, branch } of data.rows) {
+    if (!data.members.includes(node.ref)) continue;
+    const row = html('div', undefined, 'client-row');
+    row.classList.add(`depth-${Math.min(depth, 4)}`);
+    if (branch) {
+      const toggle = button(prefs.collapsed.has(node.ref) ? '+' : '−', () => {
+        if (prefs.collapsed.has(node.ref)) prefs.collapsed.delete(node.ref); else prefs.collapsed.add(node.ref);
+        rerender();
+        [...panel.querySelectorAll('[data-branch]')].find(control => control.dataset.branch === node.ref)?.focus();
+      });
+      toggle.dataset.branch = node.ref;
+      toggle.setAttribute('aria-expanded', String(!prefs.collapsed.has(node.ref)));
+      toggle.setAttribute('aria-label', `Toggle ${node.name}`);
+      row.append(toggle);
+    }
+    const select = button(node.name, () => selectNode(node.ref));
+    select.title = node.ref; select.dataset.clientRef = node.ref;
+    row.append(select, html('small', node.type));
+    if (data.context?.has(node.ref)) row.append(html('small', 'Context'));
+    if (node.type === 'page') row.append(button('Open page view', () => openClient(node.ref, true)));
+    tree.append(row);
+  }
+  if (data.visible.size > data.rows.length) tree.append(html('p', `${data.visible.size - data.rows.length} components hidden in collapsed branches.`, 'empty'));
+  if (data.hidden !== undefined) tree.append(html('p', `${data.hidden} nodes filtered · ${data.context.size} kept for context.`, 'empty'));
+  const relations = html('div');
+  for (const [kind, label] of [['structure', 'Hosted branches'], ['shared', 'Shared state and libraries'], ['infrastructure', 'Other dependencies'], ['contracts', 'Contracts and providers']]) {
+    const edges = data.edges.filter(edge => edge.type !== 'part-of' && layerOf(edge, nodes.get(edge.target)) === kind);
+    if (!edges.length) continue;
+    const group = detail(relations, label);
+    const list = html('ul');
+    for (const edge of edges) {
+      const item = html('li');
+      const source = button(nameOf(edge.source), () => selectNode(edge.source)); source.dataset.clientRef = edge.source;
+      item.append(source, clientEdgeButton(edge));
+      if (edge.type === 'hosts' && !data.visible.has(edge.target) && frontendRoot(edge.target, nodes)) item.append(button('Open branch', () => openHosted(edge.target)));
+      if (isMissing(edge.target)) item.append(html('small', 'Unresolved'));
+      list.append(item);
+    }
+    group.append(list);
+  }
+  groups.append(relations);
+  panel.append(groups);
+}
+
 function render() {
-  get('graph').toggleAttribute('hidden', !model.loaded);
-  get('canvas-controls').hidden = !model.loaded;
+  if (!analysis.diagram && relation?.runtimeStatus) relation = edgesById.get(relation.id) ?? null;
+  const analytical = Boolean(analysis.mode);
+  const analysisElement = get('analysis-panel');
+  analysisElement.hidden = !analytical;
+  analysisElement.classList.toggle('client-diagram', analytical && analysis.diagram);
+  analysisElement.replaceChildren();
+  if (analytical) analysis.render(analysisElement);
+  const client = !analytical && !usageRef && mode !== 'architecture';
+  const diagram = client && mode === 'frontend' && clientRoot && settings().diagram;
+  const panel = get('frontend-panel');
+  panel.hidden = !client;
+  panel.classList.toggle('client-diagram', Boolean(diagram));
+  panel.replaceChildren();
+  const graphVisible = model.loaded && (analytical ? analysis.diagram : !client || diagram);
+  get('graph').toggleAttribute('hidden', !graphVisible);
+  get('canvas-controls').hidden = !graphVisible;
+  get('legend').hidden = analytical ? !analysis.diagram : client && !diagram;
   renderNavigator();
+  renderResearch();
   renderBreadcrumbs();
-  renderGraph();
+  if (client) {
+    if (mode === 'page') {
+      renderPage(panel);
+      panel.scrollTop = pageScroll.get(pageRef) ?? 0;
+    } else renderFrontend(panel);
+    if (mode === 'frontend' && clientRoot && !diagram) panel.scrollTop = settings().scroll;
+    updateClientSelection();
+  }
+  if ((!analytical && !client) || diagram || (analytical && analysis.diagram)) {
+    renderGraph();
+    const saved = diagram ? settings().camera : !usageRef && architectureCamera?.scope === scope ? architectureCamera.camera : undefined;
+    if (saved) { camera = { ...saved }; applyCamera(); }
+  } else get('graph-status').textContent = '';
   renderInspector();
 }
 
 function installCatalog(catalog) {
   closeStep();
+  analysis.reset();
   model = catalog;
+  searchEntries = searchIndex(catalog.nodes, catalog.edges);
+  savedViews = viewStore(catalog.catalogId ?? catalog.snapshot?.snapshotId ?? catalog.versionId ?? '', {
+    getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
+  });
+  clientSettings = new Map();
+  pageScroll = new Map();
+  architectureCamera = undefined;
+  usageReturn = undefined;
   scenario = null;
+  journeys = catalog.journeys ?? [];
+  journeyError = undefined;
+  journeyReturn = undefined;
   checks = null;
   nodes = new Map(model.nodes.map(node => [node.ref, node]));
   contracts = new Map(model.contracts.map(contract => [contract.api, contract]));
@@ -810,6 +1380,10 @@ function installCatalog(catalog) {
   get('catalog-count').textContent = model.loaded ? `${model.nodes.length} entities` : '';
   renderScenarios();
   currentLocation();
+  get('architecture-mode').disabled = false;
+  get('frontend-mode').disabled = false;
+  get('changes-mode').disabled = !model.loaded;
+  get('runtime-mode').disabled = !model.loaded;
 }
 
 get('open-catalog').addEventListener('click', () => get('catalog-file').click());
@@ -821,15 +1395,20 @@ get('catalog-file').addEventListener('change', async event => {
   const error = get('catalog-error');
   error.hidden = true;
   get('open-catalog').disabled = true;
+  const version = ++loadVersion;
   try {
     if (file.size > 16 * 1024 * 1024) throw new Error('Catalog exceeds 16 MiB');
     let catalog;
-    if (staticCatalog) catalog = await staticCatalog.parse(await file.text());
+    if (staticCatalog) {
+      const text = await readLocal(file);
+      catalog = { ...await staticCatalog.parse(text, true), catalogId: await fingerprint(text) };
+    }
     else {
       const response = await fetch('./api/open-catalog', { method: 'POST', headers: { 'Content-Type': 'application/yaml' }, body: file });
       if (!response.ok) throw new Error(await response.text() || 'Could not open the manifest');
       catalog = await response.json();
     }
+    if (version !== loadVersion) return;
     history.replaceState(null, '', `${location.pathname}${location.search}`);
     get('search').value = '';
     installCatalog(catalog);
@@ -841,13 +1420,37 @@ get('catalog-file').addEventListener('change', async event => {
   }
 });
 
+function attachJourneys(payload, catalog) {
+  if (catalog !== model) return;
+  journeys = validateJourneys(payload, model.catalogId, nodes, edgesById);
+  journeyError = undefined;
+  renderScenarios();
+  currentLocation();
+}
+
+get('journey-file').addEventListener('change', async event => {
+  const catalog = model;
+  const file = event.currentTarget.files[0];
+  event.currentTarget.value = '';
+  if (!file) return;
+  try { attachJourneys(JSON.parse(await readLocal(file)), catalog); }
+  catch (failure) {
+    if (model === catalog) { journeyError = failure.message; renderScenarios(); }
+  }
+});
+
 get('search').addEventListener('input', () => { if (model) renderNavigator(); });
+get('architecture-mode').addEventListener('click', () => { if (analysis.mode) analysis.reset(); openScope(scope); });
+get('frontend-mode').addEventListener('click', () => { if (analysis.mode) analysis.reset(); openClient(selected ?? scope ?? clientRoot); });
+get('changes-mode').addEventListener('click', () => openAnalysis('changes'));
+get('runtime-mode').addEventListener('click', () => openAnalysis('runtime'));
 get('open-step').addEventListener('click', openStep);
 get('close-usage').addEventListener('click', () => showUsage(null));
 get('close-step').addEventListener('click', () => closeStep(true));
 get('step-current').addEventListener('click', () => { proposed = false; renderStep(); });
 get('step-proposed').addEventListener('click', () => { proposed = true; renderStep(); });
 get('step-preview').addEventListener('keydown', event => { if (event.key === 'Escape') closeStep(true); });
+get('analysis-panel').addEventListener('keydown', event => { if (event.key === 'Escape') { analysis.close(); get('view-title').focus(); } });
 get('fit').addEventListener('click', fit);
 get('zoom-in').addEventListener('click', () => zoom(0.8));
 get('zoom-out').addEventListener('click', () => zoom(1.25));
@@ -870,12 +1473,13 @@ svg.addEventListener('pointermove', event => {
   applyCamera();
 });
 svg.addEventListener('lostpointercapture', () => { drag = null; svg.classList.remove('is-panning'); });
-mobile.addEventListener('change', () => { if (model) renderGraph(); });
-addEventListener('popstate', () => { if (model) currentLocation(); });
+mobile.addEventListener('change', () => { if (model) render(); });
+addEventListener('popstate', () => { if (model) { rememberPosition(); currentLocation(); } });
 addEventListener('hashchange', () => { if (model) currentLocation(); });
 
 try {
   const startup = document.querySelector('meta[name="default-manifest"]');
+  let journeyPath;
   let initial;
   if (startup) {
     staticCatalog = await import('./static-catalog.js');
@@ -883,7 +1487,11 @@ try {
     try {
       const parameter = new URLSearchParams(location.search).get('manifest');
       const path = parameter ?? startup.content;
-      if (path) initial = await staticCatalog.open(path, location.href);
+      if (path) {
+        const opened = await staticCatalog.open(path, location.href, true);
+        initial = { ...opened.model, catalogId: await fingerprint(opened.text) };
+        if (path === startup.content) journeyPath = document.querySelector('meta[name="default-journeys"]')?.content;
+      }
     } catch (failure) {
       const error = get('catalog-error');
       error.textContent = failure.message;
@@ -895,8 +1503,18 @@ try {
     initial = await response.json();
   }
   if (initial.usageAvailable) ({ projectStorage, projectUsage } = await import('./usage.js'));
+  if (!initial.catalogId && !initial.snapshot && initial.loaded) initial.versionId = await fingerprint(JSON.stringify([initial.nodes, initial.edges]));
   get('open-catalog').hidden = initial.loaded === undefined;
   installCatalog(initial.loaded === undefined ? { ...initial, loaded: true } : initial);
+  if (journeyPath) {
+    const catalog = model;
+    readSiteFile(journeyPath, location.href, '.json').then(text => {
+      attachJourneys(JSON.parse(text), catalog);
+      if (model === catalog) model.demo = true;
+    }).catch(failure => {
+      if (catalog === model) { journeyError = failure.message; renderScenarios(); }
+    });
+  }
   if (model.tools) {
     const available = await registerTools(document.modelContext ?? navigator.modelContext, model.tools, querySnapshot, showView);
     get('catalog-count').textContent += available ? ' · WebMCP ready' : ' · WebMCP unavailable';

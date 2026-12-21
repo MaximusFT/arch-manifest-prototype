@@ -159,6 +159,54 @@ h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
 .scenario-steps p { font-size: 11px; margin: 1px 0 5px; }
 .scenario-steps [aria-current="step"] { background: var(--teal-light); }
 
+.view-modes, .client-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; }
+.view-modes [aria-pressed="true"], .frontend-panel [aria-pressed="true"] { background: var(--teal-light); color: var(--ink); }
+.frontend-panel { position: absolute; inset: 0; padding: 14px 16px; overflow: auto; background: var(--surface); overflow-wrap: anywhere; }
+.frontend-panel[hidden] { display: none; }
+.frontend-panel.client-diagram { inset: 0 0 auto; z-index: 1; border-bottom: 1px solid var(--line); padding-block: 5px; }
+.client-diagram .client-controls { margin: 0; }
+.client-controls select { max-width: 100%; min-width: 0; padding: 4px; color: var(--ink); font: inherit; }
+.client-groups, .page-blocks { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.client-groups h4, .frontend-panel h4 { font-size: 13px; margin: 9px 0; }
+.client-row, .frontend-panel li { border-bottom: 1px solid var(--line); padding: 5px 0; }
+.client-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.client-row.depth-1 { padding-left: 8px; }
+.client-row.depth-2 { padding-left: 16px; }
+.client-row.depth-3, .client-row.depth-4 { padding-left: 24px; }
+.frontend-panel ul { list-style: none; padding: 0; margin: 0; }
+.frontend-panel small, .frontend-panel p { color: var(--muted); }
+.frontend-panel li > :not(:last-child) { margin-right: 5px; }
+.page-blocks { margin-block: 12px; }
+.page-block { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
+.page-block h3 { font-size: 15px; }
+.page-block p { font-size: 12px; margin: 5px 0; }
+.graph-node.is-related .node-body { stroke: var(--blue); }
+.graph-edge.is-related .edge-path { stroke-width: 2.7; }
+.graph-node.is-context .node-body { stroke-dasharray: 3 3; }
+#research-tools { display: grid; gap: 5px; margin-bottom: 8px; font-size: 12px; }
+#research-tools details { padding: 5px 0; border-bottom: 1px solid var(--line); }
+#research-tools summary, .scenario-detail select { cursor: pointer; }
+#research-tools label { display: grid; margin-top: 6px; }
+#research-tools input, #research-tools select, .scenario-detail select { max-width: 100%; min-width: 0; font: inherit; }
+.search-results { width: 100%; min-width: 0; }
+.search-results .detail-group { display: grid; border-bottom: 1px solid var(--line); }
+.search-results h4 { margin: 6px 0; }
+.result-path { color: var(--muted); padding: 0 4px 5px; font-size: 11px; }
+.scenario-detail select { margin-bottom: 7px; }
+.scenario-detail button:disabled { opacity: .55; cursor: default; }
+.analysis-panel p { margin: 7px 0; }
+.analysis-panel h3 { font-size: 17px; }
+.analysis-entry { padding: 7px 9px; margin: 4px 0; border: 1px solid var(--line); border-left-width: 3px; border-radius: 5px; }
+.analysis-entry summary { cursor: pointer; }
+.analysis-entry pre { width: 100%; max-height: 270px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; background: var(--canvas); padding: 6px; }
+.analysis-entry[data-change="added"], .analysis-entry[data-runtime-status="confirmed"] { border-left-color: var(--teal); }
+.analysis-entry[data-change="removed"], .analysis-entry[data-runtime-status="undeclared"] { border-left-color: #ae463b; }
+.analysis-entry[data-change="changed"], .analysis-entry[data-change="content"], .analysis-entry[data-runtime-status="unresolved"] { border-left-color: var(--amber); }
+.analysis-count { font-weight: 650; }
+.analysis-declaration { display: grid; }
+.graph-edge[data-runtime-status="undeclared"] { --edge-color: #ae463b; }
+.graph-edge[data-runtime-status="not_observed"] .edge-path, .graph-edge[data-runtime-status="undeclared"] .edge-path { stroke-dasharray: 3 3; }
+
 @media (max-width: 1100px) {
   .workspace { grid-template-columns: 182px minmax(0, 1fr) 250px; }
   .navigator, .inspector { padding-inline: 11px; }
@@ -185,6 +233,8 @@ h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
   #graph { touch-action: pan-y; }
   .canvas-tools { position: static; justify-self: start; margin: 2px 12px 10px; }
   .inspector { border-left: 0; border-top: 1px solid var(--line); padding: 16px 12px; }
+  .client-groups, .page-blocks { grid-template-columns: minmax(0, 1fr); }
+  .frontend-panel { padding: 10px 12px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

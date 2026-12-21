@@ -1,0 +1,16 @@
+{
+  "version": "0.1",
+  "provenance": {
+    "source": "cedar-synthetic-fixture",
+    "runId": "order-preview-example",
+    "applicationVersion": "cedar-demo-1",
+    "environment": "synthetic",
+    "scenario": "Compare observed calls with declared discount dependencies"
+  },
+  "coveredCallers": ["component:demo/discount-preview", "component:demo/navigation"],
+  "observations": [
+    { "id": "customer-lookup", "type": "calls", "source": "component:demo/discount-preview", "target": "api:demo/customer-api" },
+    { "id": "unexpected-catalog", "type": "calls", "source": "component:demo/navigation", "target": "api:demo/catalog-api" },
+    { "id": "unmapped-export", "type": "calls", "source": "component:demo/account-sync", "target": "api:demo/missing-observation-target" }
+  ]
+}

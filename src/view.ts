@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { Ajv } from 'ajv';
+import { browserModule, browserModules, yamlBrowserAsset } from './browser-assets.ts';
 import { buildExplorer } from './explore.ts';
 import { maxArtifactBytes } from './files.ts';
 import { viewerModel } from './projection.ts';
@@ -14,6 +16,11 @@ const routes = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/layout.js', ['layout.js', 'text/javascript; charset=utf-8']],
   ['/usage.js', ['usage.js', 'text/javascript; charset=utf-8']],
+  ['/frontend.js', ['frontend.js', 'text/javascript; charset=utf-8']],
+  ['/research.js', ['research.js', 'text/javascript; charset=utf-8']],
+  ['/impact.js', ['impact.js', 'text/javascript; charset=utf-8']],
+  ['/analysis-panel.js', ['analysis-panel.js', 'text/javascript; charset=utf-8']],
+  ['/static-catalog.js', ['static-catalog.js', 'text/javascript; charset=utf-8']],
   ['/webmcp.js', ['webmcp.js', 'text/javascript; charset=utf-8']],
 ]);
 
@@ -46,8 +53,10 @@ export async function startViewer(inputs: readonly unknown[], port = 4173, snaps
     return {
       ...base,
       loaded,
+      catalog: [...model.byRef.values()],
       preview: source ? preview : undefined,
       snapshot: source ? querySnapshot(source, 'get_snapshot', {}) : undefined,
+      journeys: source?.scenarios.map(entry => querySnapshot(source, 'get_scenario', { id: entry.id })),
       tools: source && webmcp ? queryTools : undefined,
       nodes: base.nodes.map(({ ref, ...node }) => ({
         ref, ...node,
@@ -59,6 +68,7 @@ export async function startViewer(inputs: readonly unknown[], port = 4173, snaps
     };
   };
   const data = JSON.stringify(project(snapshot?.model ?? await buildExplorer(inputs), Boolean(snapshot || inputs.length), snapshot));
+  const browserCache = new Map<string, Promise<string>>();
   const server = createServer(async (request, response) => {
     const address = server.address();
     const host = address && typeof address !== 'string' ? `127.0.0.1:${address.port}` : '';
@@ -88,9 +98,10 @@ export async function startViewer(inputs: readonly unknown[], port = 4173, snaps
           }
           chunks.push(chunk);
         }
-        const catalog = await parseCatalogYaml(Buffer.concat(chunks).toString('utf8'));
+        const bytes = Buffer.concat(chunks);
+        const catalog = await parseCatalogYaml(bytes.toString('utf8'));
         const model = await buildExplorer([catalog]);
-        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(project(model, true)));
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ...project(model, true), catalogId: createHash('sha256').update(bytes).digest('hex') }));
       } catch {
         response.writeHead(400).end('Invalid architecture catalog. Choose a generated YAML manifest.');
       }
@@ -105,6 +116,16 @@ export async function startViewer(inputs: readonly unknown[], port = 4173, snaps
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
       } catch {
         response.writeHead(400).end('Invalid snapshot query');
+      }
+    } else if (browserModules.some(member => `/${member}` === request.url) || yamlBrowserAsset(request.url ?? '')) {
+      const path = request.url!;
+      try {
+        const member = browserModules.find(name => `/${name}` === path);
+        if (member && !browserCache.has(member)) browserCache.set(member, browserModule(member));
+        const body = member ? await browserCache.get(member) : await readFile(yamlBrowserAsset(path)!, 'utf8');
+        response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(body);
+      } catch {
+        response.writeHead(404).end('Viewer asset unavailable');
       }
     } else if (routes.has(request.url ?? '')) {
       const [file, contentType] = routes.get(request.url!)!;

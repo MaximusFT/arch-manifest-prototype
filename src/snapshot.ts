@@ -12,7 +12,7 @@ type EdgeReference = { source: string; type: string; target: string };
 type DetailSource = { label: string; repository: string; revision: string; path: string; line: number };
 type EdgeDetail = { edge: EdgeReference; operation: string; input: string; output: string; condition?: string; fallback?: string;
   example?: string; missing: string; sources: DetailSource[] };
-type Scenario = { id: string; title: string; scope: string; steps: { title: string; edge: EdgeReference; condition?: string }[] };
+type Scenario = { id: string; title: string; scope: string; steps: { title: string; edge: EdgeReference; condition?: string; operation?: string }[] };
 type Rule = { id: string; reason: string; forbid: EdgeReference };
 type SnapshotManifest = { version: '0.1'; inputs: SnapshotInput[]; scenarios?: Scenario[]; rules?: Rule[]; edgeDetails?: EdgeDetail[] };
 
@@ -38,7 +38,7 @@ const validate = new Ajv().compile<SnapshotManifest>({
       type: 'object', required: ['id', 'title', 'scope', 'steps'], additionalProperties: false,
       properties: { id: name, title: label, scope: ref, steps: { type: 'array', minItems: 1, maxItems: 30, items: {
         type: 'object', required: ['title', 'edge'], additionalProperties: false,
-        properties: { title: label, condition: label, edge: edgeReference },
+        properties: { title: label, condition: label, edge: edgeReference, operation: label },
       } } },
     } },
     rules: { type: 'array', maxItems: 50, items: { type: 'object', required: ['id', 'reason', 'forbid'], additionalProperties: false,
@@ -101,7 +101,11 @@ export async function loadSnapshot(path: string) {
   if (new Set(rules.map(rule => rule.id)).size !== rules.length) throw new Error('Duplicate snapshot rule ID');
   for (const scenario of scenarios) {
     if (!model.sections.has(scenario.scope)) throw new Error(`Unknown scenario scope: ${scenario.scope}`);
-    for (const step of scenario.steps) if (!edges.has(edgeId(step.edge))) throw new Error(`Unknown declared edge in scenario ${scenario.id}: ${step.edge.source} ${step.edge.type} ${step.edge.target}`);
+    for (const step of scenario.steps) {
+      const edge = edges.get(edgeId(step.edge));
+      if (!edge) throw new Error(`Unknown declared edge in scenario ${scenario.id}: ${step.edge.source} ${step.edge.type} ${step.edge.target}`);
+      if (step.operation && !edge.operations?.some(operation => operation.name === step.operation)) throw new Error(`Unknown operation in scenario ${scenario.id}: ${step.operation}`);
+    }
   }
   const details = new Map<string, Omit<EdgeDetail, 'edge'>>();
   for (const { edge, operation, input, output, condition, fallback, example, missing, sources } of manifest.edgeDetails ?? []) {
@@ -114,7 +118,7 @@ export async function loadSnapshot(path: string) {
   }
   const id = digest(JSON.stringify([
     manifest.version, inputs.map(({ file, repository, revision, workingTree, sha256 }) => [file, repository, revision, workingTree, sha256]),
-    scenarios.map(({ id, title, scope, steps }) => [id, title, scope, steps.map(step => [step.title, edgeId(step.edge), step.condition])]),
+    scenarios.map(({ id, title, scope, steps }) => [id, title, scope, steps.map(step => [step.title, edgeId(step.edge), step.condition, ...(step.operation ? [step.operation] : [])])]),
     rules.map(({ id, reason, forbid }) => [id, reason, edgeId(forbid)]),
     ...(details.size ? [[...details].sort(([left], [right]) => left.localeCompare(right, 'en'))] : []),
   ]));

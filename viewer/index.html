@@ -20,17 +20,27 @@
   <div class="workspace">
     <aside class="navigator" aria-label="Catalog navigation">
       <div class="section-heading"><h2>Catalog</h2><span id="root-count" class="number"></span></div>
-      <label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Find a component" aria-label="Find a component" autocomplete="off"></label>
+      <label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Entities, operations, fields" aria-label="Search catalog" autocomplete="off"></label>
+      <section id="research-tools" aria-label="Catalog exploration"></section>
       <nav id="components" aria-label="Components"></nav>
       <p class="catalog-error" id="catalog-error" role="alert" hidden></p>
       <section id="scenario-nav" class="scenario-nav" aria-label="Scenarios" hidden></section>
+      <input id="journey-file" type="file" accept=".json,application/json" aria-label="Journeys document" hidden>
     </aside>
     <main class="work-area">
       <header class="view-header">
+        <nav class="view-modes" aria-label="Architecture views">
+          <button type="button" class="text-button" id="architecture-mode" disabled>Architecture</button>
+          <button type="button" class="text-button" id="frontend-mode" disabled>Frontend</button>
+          <button type="button" class="text-button" id="changes-mode" disabled>Changes</button>
+          <button type="button" class="text-button" id="runtime-mode" disabled>Runtime</button>
+        </nav>
         <nav id="breadcrumbs" class="breadcrumbs" aria-label="Architecture level"></nav>
         <div class="view-title"><h2 id="view-title" tabindex="-1">Overview</h2><span id="view-type" class="badge">HLD</span><button type="button" class="step-open text-button" id="open-step" hidden>Explore step →</button><button type="button" class="usage-back text-button" id="close-usage" hidden>← Back to architecture</button></div>
       </header>
       <section class="viewport" aria-label="Architecture diagram">
+        <section id="analysis-panel" class="frontend-panel analysis-panel" aria-label="Architecture analysis" hidden></section>
+        <section id="frontend-panel" class="frontend-panel" aria-label="Client architecture" hidden></section>
         <svg id="graph" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Interactive architecture graph"></svg>
         <div id="graph-status" class="graph-status" role="status">Loading catalog</div>
         <div class="canvas-tools" id="canvas-controls" aria-label="Graph controls">

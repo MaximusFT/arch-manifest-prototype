@@ -21,6 +21,8 @@ try {
   const paths = new Set(packed.files.map(file => file.path));
   for (const path of [
     'dist/bin.js', 'dist/index.js', 'dist/index.d.ts', 'catalog.schema.json', 'config.schema.json',
+    'dist/compare.js', 'dist/projection.js', 'dist/runtime.js', 'dist/browser-assets.js',
+    'viewer/frontend.js', 'viewer/research.js', 'viewer/impact.js', 'viewer/analysis-panel.js', 'viewer/static-catalog.js',
     'evidence.schema.json', 'examples/commerce/arch.evidence.json',
     '.agents/skills/architecture-catalog/SKILL.md', 'examples/commerce/storefront/arch.config.yaml', 'examples/sidecar/arch.config.yaml',
   ]) {
