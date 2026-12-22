@@ -260,7 +260,28 @@ async function graphRoute(page, url) {
   assert.equal(await client.getByRole('button', { name: 'Toggle order-desk' }).getAttribute('aria-expanded'), 'false');
 }
 
+export async function impactDepthRoute(page, url) {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const ref = 'component:demo/place-order';
+    await page.goto(`${url}#${new URLSearchParams({ scope: ref, node: ref })}`);
+    await page.locator('#inspector').getByRole('button', { name: 'Analyze impact', exact: true }).click();
+    const panel = page.locator('#analysis-panel');
+    const depth = panel.getByRole('combobox', { name: 'Impact depth' });
+    await depth.selectOption('1');
+    await panel.getByText('order-service → place-order', { exact: true }).waitFor();
+    assert.equal(await panel.locator('.impact-path').count(), 3);
+    assert.equal(await panel.getByText('order-confirmation via order-api → order-service → place-order', { exact: true }).count(), 0);
+    await panel.getByRole('button', { name: 'Show step 2', exact: true }).press('Enter');
+    assert.equal(await depth.inputValue(), '2');
+    assert.equal(await depth.evaluate(element => element === document.activeElement), true);
+    await panel.getByText('order-confirmation via order-api → order-service → place-order', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  }
+}
+
 export async function analyticsRoute(page, url, fixtures, commercePath) {
+  await impactDepthRoute(page, url);
   const fromSite = async name => (await page.request.get(new URL(name, fixtures).href)).body();
   const upload = (locator, name, buffer) => locator.setInputFiles({ name, mimeType: name.endsWith('.json') ? 'application/json' : 'application/yaml', buffer });
   for (const width of [1440, 390]) {

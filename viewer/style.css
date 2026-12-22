@@ -224,6 +224,7 @@ h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
 .analysis-panel h3 { font-size: 17px; }
 .analysis-entry { padding: 7px 9px; margin: 4px 0; border: 1px solid var(--line); border-left-width: 3px; border-radius: 5px; }
 .analysis-entry summary { cursor: pointer; }
+.impact-path { display: block; padding-block-start: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .analysis-entry pre { width: 100%; max-height: 270px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; background: var(--canvas); padding: 6px; }
 .analysis-entry[data-change="added"], .analysis-entry[data-runtime-status="confirmed"] { border-left-color: var(--teal); }
 .analysis-entry[data-change="removed"], .analysis-entry[data-runtime-status="undeclared"] { border-left-color: #ae463b; }
