@@ -416,6 +416,8 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
   let newBindings = 0;
   let managedDiscovery = true;
   const facts = after.groups.flatMap(group => group.facts);
+  const discoveredBindings = new Set(map.bindings.filter(binding => binding.origin).map(bindingKey));
+  const canWrite = (key: string, ref: string) => discoveredBindings.has(key) ? bindingPlan.authorized.includes(ref) : Boolean(map.managed?.includes(ref));
   const oldConsumers = new Set([...previous.values()].map(fact => fact.binding));
   for (const entry of bindingPlan.entries) {
     entry.calls = facts.filter(fact => fact.binding === entry.key).map(({ path, line, ref }) => ({ path, line, ref }));
@@ -424,7 +426,7 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
       entry.status = 'orphaned';
       entry.question = 'Was the last caller intentionally removed? Keep the binding until an owner confirms.';
     }
-    const eligible = entry.status === 'new' && entry.calls.length > 0 && entry.calls.every(call => map.managed?.includes(call.ref));
+    const eligible = entry.status === 'new' && entry.calls.length > 0 && entry.calls.every(call => canWrite(entry.key, call.ref));
     if (eligible) newBindings++; else managedDiscovery = false;
     const first = entry.calls[0];
     findings.push({ status: eligible ? 'stale' : 'needs-review', kind: `binding-${entry.status}`, path: first?.path ?? entry.evidence?.file ?? mapPath,
@@ -466,7 +468,7 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
     if (!edge || (fact.type === 'calls' && !operation)) add(fact, 'stale', !edge ? 'missing-relation' : 'missing-operation', 'Mapped code fact has no matching declaration.');
     else add(fact, 'matched', 'relation', 'Mapped code fact has a matching declaration.');
     if (fact.incomplete) add(fact, 'needs-review', 'incomplete-response', 'Message escapes direct field analysis or selection is not literal.');
-    const managed = declaration && map.managed?.includes(fact.ref) && !fact.incomplete;
+    const managed = declaration && canWrite(fact.binding, fact.ref) && !fact.incomplete;
     const location = declaration?.spec.architecture.source;
     const textAt = location && after.loaded.get(location.path);
     if (managed && location && textAt && (!edge || (fact.type === 'calls' && !operation))) {
