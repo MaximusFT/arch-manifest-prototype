@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { RepoConfig } from './catalog.ts';
 import { audit, checksum, git, revision } from './audit.ts';
@@ -26,8 +26,10 @@ async function previewPatch(writes: Write[]) {
       }
     }
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+    const isolatedConfig = join(directory, 'gitconfig');
+    await writeFile(isolatedConfig, '', { flag: 'wx', mode: 0o600 });
     const result = spawnSync('git', ['--no-optional-locks', '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', 'diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-renames', '--color=never', '--text', '--', 'before', 'after'],
-      { cwd: directory, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 20000, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_ATTR_NOSYSTEM: '1' } });
+      { cwd: directory, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 20000, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: isolatedConfig, GIT_ATTR_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: dirname(directory) } });
     if (result.error || result.status !== 1) throw new Error('Could not render the maintenance patch');
     return result.stdout;
   } finally { await rm(directory, { recursive: true, force: true }); }
