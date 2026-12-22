@@ -11,7 +11,7 @@ import { readArtifactFile, canonicalLines } from './files.ts';
 import type { RepoConfig } from './catalog.ts';
 import { parseConfigYaml, encodeCatalogYaml } from './yaml.ts';
 import { extractCatalog } from './extract.ts';
-import { bindingKey, contradictsResponse, planBindings, type Binding, type Mapping } from './bindings.ts';
+import { bindingKey, contradictsResponse, discoveryPaths, planBindings, type Binding, type Mapping } from './bindings.ts';
 import { scriptPattern as script, sourceSupport } from './source-support.ts';
 
 const execute = promisify(execFile);
@@ -19,7 +19,7 @@ const sha = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const skipped = /(?:^|\/)(?:\.git|node_modules|dist|coverage|vendor|\.local|\.demo)(?:\/|$)/;
 const sourcePath = /^(?:[\w.-]+\/)*[\w.-]+$/;
 const safePath = (path: string) => sourcePath.test(path) && !path.split('/').some(segment => segment === '.' || segment === '..');
-type Fact = { ref: string; target: string; type: Binding['type']; operation?: string; responseType?: string; path: string; line: number; used: Set<string>; selected?: string[]; incomplete: boolean; binding: string };
+type Fact = { ref: string; target: string; type: Binding['type']; operation?: string; responseType?: string; path: string; line: number; used: Set<string>; selected?: string[]; incomplete: boolean; issue?: { path: string; line: number }; binding: string };
 type Finding = { status: 'matched' | 'stale' | 'needs-review' | 'unsupported'; kind: string; path: string; line?: number; ref?: string; target?: string; operation?: string; direction?: 'response'; field?: string; reason: string; action: string };
 type Edit = { path: string; line: number; before: string; after: string; digest: string; count?: number };
 const object = (properties: Record<string, object>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -59,11 +59,12 @@ async function mapping(read: (path: string) => Promise<string | undefined>, file
   return value;
 }
 
-function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.TypeChecker, source: ts.SourceFile, candidates: (name: string, importer: string) => string[]) {
+function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.TypeChecker, source: ts.SourceFile, candidates: (name: string, importer: string) => string[], sourceFile: (path: string) => ts.SourceFile | undefined) {
   const declared = extractFile(input, config).filter(entity => entity.kind === 'Component');
   const facts: Fact[] = [];
   const findings: Finding[] = [];
-  const outputs = new Map<ts.Symbol, Fact>();
+  type ResponseValue = { fact: Fact; path: string; computed?: boolean };
+  const outputs = new Map<ts.Symbol, ResponseValue>();
   const line = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const owners = new Map<ts.Statement, (typeof declared)[number]>();
   for (const entity of declared) {
@@ -113,92 +114,116 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
       return entry.module === original.valueDeclaration?.getSourceFile().fileName && entry.export === original.name;
     }));
   };
-  const knownModule = (argument: ts.Expression, seen = new Set<ts.Node>()): boolean => {
-    if (ts.isStringLiteralLike(argument)) {
-      const paths = candidates(argument.text, input.path);
-      return moduleBindings(checker.getSymbolAtLocation(argument)).length > 0 || map.bindings.some(entry => paths.includes(entry.module));
+  const staticPath = (node: ts.Expression, depth = 0): string | undefined => {
+    if (depth > 16) return undefined;
+    if (ts.isStringLiteralLike(node)) return node.text.length <= 512 ? node.text : undefined;
+    if (ts.isParenthesizedExpression(node)) return staticPath(node.expression, depth + 1);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = staticPath(node.left, depth + 1);
+      const right = staticPath(node.right, depth + 1);
+      if (left !== undefined && right !== undefined && left.length + right.length <= 512) return left + right;
     }
-    if (ts.isTemplateExpression(argument) && argument.head.text.startsWith('.') && argument.head.text.endsWith('/')) {
-      const prefix = posix.normalize(posix.join(posix.dirname(input.path), argument.head.text));
-      return prefix !== './' && map.bindings.some(entry => entry.module.startsWith(prefix));
-    }
-    if (ts.isIdentifier(argument) && !seen.has(argument)) {
-      const declaration = checker.getSymbolAtLocation(argument)?.valueDeclaration;
-      if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer && (declaration.parent.flags & ts.NodeFlags.Const)) {
-        seen.add(argument);
-        return knownModule(declaration.initializer, seen);
+    if (ts.isTemplateExpression(node)) {
+      let path = node.head.text;
+      for (const span of node.templateSpans) {
+        const value = staticPath(span.expression, depth + 1);
+        if (value === undefined || path.length + value.length + span.literal.text.length > 512) return undefined;
+        path += value + span.literal.text;
       }
+      return path;
+    }
+    if (ts.isIdentifier(node)) {
+      const declaration = checker.getSymbolAtLocation(node)?.valueDeclaration;
+      if (declaration?.getSourceFile() === source && ts.isVariableDeclaration(declaration) && declaration.initializer && (declaration.parent.flags & ts.NodeFlags.Const)) return staticPath(declaration.initializer, depth + 1);
+    }
+    return undefined;
+  };
+  const knownModule = (argument: ts.Expression): boolean => {
+    const name = staticPath(argument);
+    if (name !== undefined) {
+      const paths = candidates(name, input.path);
+      return moduleBindings(checker.getSymbolAtLocation(argument)).length > 0 || map.bindings.some(entry => paths.includes(entry.module)) || paths.some(path => {
+        const file = sourceFile(path);
+        return file && moduleBindings(checker.getSymbolAtLocation(file)).length > 0;
+      });
+    }
+    const partial = ts.isTemplateExpression(argument) ? argument.head.text : ts.isBinaryExpression(argument) && argument.operatorToken.kind === ts.SyntaxKind.PlusToken ? staticPath(argument.left) : undefined;
+    if (partial?.startsWith('.') && partial.endsWith('/') && partial !== './' && partial !== '../') {
+      const prefix = posix.normalize(posix.join(posix.dirname(input.path), partial));
+      return map.bindings.some(entry => entry.module.startsWith(prefix));
     }
     return false;
-  };
-  const destructure = (name: ts.BindingName, fact: Fact, prefix = '') => {
-    if (!ts.isObjectBindingPattern(name)) { fact.incomplete = true; return; }
-    for (const entry of name.elements) {
-      const key = entry.propertyName ?? entry.name;
-      if (entry.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteral(key))) { fact.incomplete = true; continue; }
-      const path = `${prefix}${key.text}`;
-      if (ts.isIdentifier(entry.name)) fact.used.add(path);
-      else destructure(entry.name, fact, `${path}.`);
-    }
   };
   const outer = (node: ts.Node) => {
     while (node.parent && (ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) || ts.isAwaitExpression(node.parent))) node = node.parent;
     return node;
   };
-  const inspectResult = (node: ts.Node, fact: Fact) => {
+  const variants = (receiver: ts.Type) => {
+    const type = receiver.getNonNullableType();
+    return type.isUnion() ? type.types : [type];
+  };
+  const strings = (types: ts.Type[]) => types.every(type => Boolean(type.flags & ts.TypeFlags.StringLike));
+  const arrays = (types: ts.Type[]) => types.every(type => checker.isArrayType(type) || checker.isTupleType(type));
+  const opaque = (type: ts.Type) => Boolean(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never));
+  const incomplete = (result: ResponseValue, node: ts.Node) => {
+    result.fact.incomplete = true;
+    result.fact.issue ??= { path: input.path, line: line(node) };
+  };
+  const finish = (result: ResponseValue) => {
+    if (result.path) result.fact.used.add(result.path);
+    else result.fact.incomplete = true;
+  };
+  const resolveField = (result: ResponseValue, types: ts.Type[], field: string, site: ts.Node) => {
+    if (result.computed) return { result, types };
+    const properties = types.map(type => opaque(type) ? undefined : checker.getPropertyOfType(type, field));
+    if (properties.some(property => !property)) return undefined;
+    const derived = field === 'length' && (strings(types) || arrays(types));
+    if (field === 'length' && !derived && types.some(type => strings([type]) || arrays([type]))) return undefined;
+    return {
+      result: derived ? { ...result, computed: true } : { ...result, path: result.path ? `${result.path}.${field}` : field },
+      types: properties.flatMap(property => variants(checker.getTypeOfSymbolAtLocation(property!, site))),
+    };
+  };
+  const bind = (name: ts.BindingName, result: ResponseValue, types: ts.Type[]) => {
+    if (ts.isIdentifier(name)) {
+      const symbol = checker.getSymbolAtLocation(name);
+      if (symbol) outputs.set(symbol, result); else incomplete(result, name);
+    } else if (ts.isObjectBindingPattern(name)) {
+      for (const entry of name.elements) {
+        const key = entry.propertyName ?? entry.name;
+        const field = !entry.dotDotDotToken && !entry.initializer && (ts.isIdentifier(key) || ts.isStringLiteral(key)) ? resolveField(result, types, key.text, entry) : undefined;
+        if (field) bind(entry.name, field.result, field.types); else incomplete(result, entry);
+      }
+    } else incomplete(result, name);
+  };
+  const inspectResult = (node: ts.Node, result: ResponseValue, depth = 0): void => {
+    if (depth > 100) { incomplete(result, node); return; }
     const value = outer(node);
     const parent = value.parent;
+    const types = variants(checker.getTypeAtLocation(value));
     if (ts.isVariableDeclaration(parent) && parent.initializer === value) {
-      if (ts.isObjectBindingPattern(parent.name)) destructure(parent.name, fact);
-      else if (ts.isIdentifier(parent.name) && (parent.parent.flags & ts.NodeFlags.Const)) {
-        const symbol = checker.getSymbolAtLocation(parent.name);
-        if (symbol) outputs.set(symbol, fact); else fact.incomplete = true;
-      } else fact.incomplete = true;
-    } else if (ts.isPropertyAccessExpression(parent) && parent.expression === value) recordRead(parent, fact);
-    else if (!ts.isExpressionStatement(parent)) fact.incomplete = true;
-  };
-  const recordRead = (first: ts.PropertyAccessExpression, fact: Fact) => {
-    const parts: string[] = [];
-    let current = first;
-    for (;;) {
-      const value = outer(current);
-      const parent = value.parent;
-      const receiver = checker.getTypeAtLocation(current.expression).getNonNullableType();
-      const variants = receiver.isUnion() ? receiver.types : [receiver];
-      const strings = variants.every(type => Boolean(type.flags & ts.TypeFlags.StringLike));
-      const arrays = variants.every(type => checker.isArrayType(type) || checker.isTupleType(type));
-      if (parts.length && current.name.text === 'length' && (strings || arrays)) {
-        fact.used.add(parts.join('.'));
-        return;
+      if ((parent.parent.flags & ts.NodeFlags.Const) && !parent.type && !types.some(opaque)) bind(parent.name, result, types);
+      else incomplete(result, parent);
+    } else if (ts.isPropertyAccessExpression(parent) && parent.expression === value) {
+      const member = outer(parent);
+      const call = member.parent;
+      const field = parent.name.text;
+      if (ts.isCallExpression(call) && call.expression === member) {
+        if (result.path && strings(types) && ['trim', 'toUpperCase', 'toLowerCase', 'trimStart', 'trimEnd'].includes(field)) finish(result);
+        else if (result.path && arrays(types) && field === 'map' && call.arguments.length === 1) {
+          const callback = call.arguments[0];
+          if (ts.isArrowFunction(callback) && callback.parameters.length === 1 && !ts.isBlock(callback.body) && !callback.parameters[0].initializer && !callback.parameters[0].dotDotDotToken) {
+            const parameter = callback.parameters[0];
+            bind(parameter.name, { ...result, path: `${result.path}[]` }, variants(checker.getTypeAtLocation(parameter)));
+          } else incomplete(result, call);
+        } else incomplete(result, call);
+      } else {
+        const resolved = resolveField(result, types, field, parent);
+        if (resolved) inspectResult(parent, resolved.result, depth + 1); else incomplete(result, parent);
       }
-      if (variants.some(type => (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) || !checker.getPropertyOfType(type, current.name.text))) {
-        fact.incomplete = true;
-        return;
-      }
-      if (ts.isCallExpression(parent) && parent.expression === value) {
-        const method = current.name.text;
-        if (parts.length && ['trim', 'toUpperCase', 'toLowerCase', 'trimStart', 'trimEnd'].includes(method) && strings) fact.used.add(parts.join('.'));
-        else if (parts.length && method === 'map' && arrays && parent.arguments.length === 1) {
-          const callback = parent.arguments[0];
-          if (ts.isArrowFunction(callback) && callback.parameters.length === 1 && ts.isIdentifier(callback.parameters[0].name)) {
-            const fields: string[] = [];
-            let body: ts.Node = callback.body;
-            while (ts.isPropertyAccessExpression(body)) { fields.unshift(body.name.text); body = body.expression; }
-            if (fields.length && ts.isIdentifier(body) && checker.getSymbolAtLocation(body) === checker.getSymbolAtLocation(callback.parameters[0].name)) {
-              fact.used.add(`${parts.join('.')}[].${fields.join('.')}`);
-              return;
-            }
-          }
-          fact.incomplete = true;
-        } else fact.incomplete = true;
-        return;
-      }
-      parts.push(current.name.text);
-      if (ts.isPropertyAccessExpression(parent) && parent.expression === value) { current = parent; continue; }
-      if (ts.isElementAccessExpression(parent) && parent.expression === value) fact.incomplete = true;
-      else fact.used.add(parts.join('.'));
-      return;
-    }
+    } else if (ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent) || (ts.isElementAccessExpression(parent) && parent.expression === value)) incomplete(result, parent);
+    else if (result.path && !types.some(opaque) && (result.computed || !ts.isCallExpression(parent) || types.every(type => !(type.flags & ts.TypeFlags.Object)))) finish(result);
+    else if (!ts.isExpressionStatement(parent)) incomplete(result, node);
   };
   const inspect = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && !checker.getSymbolAtLocation(node.moduleSpecifier)) {
@@ -219,7 +244,7 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
           const selected = selection && ts.isArrayLiteralExpression(selection) && strings?.length === selection.elements.length ? strings.map(item => item.text) : undefined;
           const fact: Fact = { ref: identity(entity), target: binding.ref, type: binding.type, operation: binding.operation, responseType: binding.responseType, path: input.path, line: line(node), used: new Set(), selected, incomplete: Boolean(binding.selectArgument !== undefined && !selected), binding: bindingKey(binding) };
           facts.push(fact);
-          if (binding.type === 'calls') inspectResult(node, fact);
+          if (binding.type === 'calls') inspectResult(node, { fact, path: '' });
         } else if (!options.length && ts.isPropertyAccessExpression(target) && target.name.text === 'fetch') report(node, 'Endpoint is not bound to a known local contract.');
       } else if (ts.isIdentifier(target) && target.text === 'fetch') report(node, 'Endpoint is not bound to a known local contract.');
       else if (ts.isIdentifier(target) && target.text === 'require' && !checker.getSymbolAtLocation(target)?.valueDeclaration && node.arguments.length === 1 && knownModule(node.arguments[0])) {
@@ -228,9 +253,9 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
     }
     if (ts.isIdentifier(node)) {
       const symbol = checker.getSymbolAtLocation(node);
-      const fact = symbol && outputs.get(symbol);
+      const result = symbol && outputs.get(symbol);
       const parent = node.parent;
-      if (fact && !(ts.isVariableDeclaration(parent) && parent.name === node)) inspectResult(node, fact);
+      if (result && !((ts.isVariableDeclaration(parent) || ts.isBindingElement(parent) || ts.isParameter(parent)) && parent.name === node)) inspectResult(node, result);
     }
     if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
       const parent = node.parent;
@@ -380,7 +405,7 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
       invalid.push(binding);
       return false;
     }) : [];
-    const groups = settings ? program.getSourceFiles().filter(source => loaded.has(source.fileName)).map(source => scan({ path: source.fileName, text: source.text }, settings, { ...bindings, bindings: valid }, checker, source, candidates)) : [];
+    const groups = settings ? program.getSourceFiles().filter(source => loaded.has(source.fileName)).map(source => scan({ path: source.fileName, text: source.text }, settings, { ...bindings, bindings: valid }, checker, source, candidates, path => program.getSourceFile(path))) : [];
     return { groups, loaded, invalid };
   };
   const before = await load(beforeFiles, beforeRead, oldPlan.proposed, previousConfig);
@@ -391,7 +416,7 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
     for (const entry of entries) {
       const key = factKey(entry);
       const current = result.get(key);
-      if (current) { entry.used.forEach(field => current.used.add(field)); current.incomplete ||= entry.incomplete; if (entry.selected) current.selected = [...new Set([...(current.selected ?? []), ...entry.selected])]; }
+      if (current) { entry.used.forEach(field => current.used.add(field)); current.incomplete ||= entry.incomplete; current.issue ??= entry.issue; if (entry.selected) current.selected = [...new Set([...(current.selected ?? []), ...entry.selected])]; }
       else result.set(key, { ...entry, used: new Set(entry.used) });
     }
     return result;
@@ -400,12 +425,27 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
   const current = aggregate(after.groups.flatMap(group => group.facts));
   const priorGaps = new Set(before.groups.flatMap(group => group.findings).map(entry => JSON.stringify(entry)));
   const findings = after.groups.flatMap(group => group.findings).filter(entry => changed.has(entry.path) || changed.has(mapPath) || !priorGaps.has(JSON.stringify(entry)));
+  const previousRulesAtHead = discoveryPaths(discoveryFiles(afterFiles, previousConfig), oldPlan.scope);
+  const currentPaths = new Set([...bindingPlan.paths.clients, ...bindingPlan.paths.contracts]);
+  const skippedPaths = [...new Set([...previousRulesAtHead.clients, ...previousRulesAtHead.contracts])].filter(path => !currentPaths.has(path)).sort();
+  const removedPaths = [...oldPlan.paths.clients, ...oldPlan.paths.contracts].filter(path => !afterFiles.has(path)).sort();
+  const scopeReview = (kind: string, path: string, reason: string) => findings.push({ status: 'needs-review', kind, path, reason, action: 'Review the prior scope and obtain an explicit owner decision before accepting this baseline.' });
+  if (previousConfig && oldPlan.scope.enabled) {
+    const narrowed = (previous: string[], current: string[]) => previous.some(path => !current.some(other => path === other || path.startsWith(`${other}/`)));
+    if (!bindingPlan.scope.enabled) scopeReview('discovery-disabled', 'arch.client-sources.json', 'This revision disables previously enabled client discovery; omitted paths have not been checked.');
+    else if (narrowed(oldPlan.scope.clientDirectories, bindingPlan.scope.clientDirectories) || narrowed(oldPlan.scope.contractDirectories, bindingPlan.scope.contractDirectories)) scopeReview('discovery-scope-narrowed', 'arch.client-sources.json', 'Client or contract directories no longer cover the previous search area.');
+    for (const path of skippedPaths) scopeReview('discovery-path-unchecked', path, 'The previous rules would inspect this current input, but current discovery excludes it. Its contents were not checked by discovery.');
+  }
   const coverageKey = (entry: typeof oldPlan.entries[number]) => JSON.stringify([entry.key, entry.evidence?.contract, entry.evidence?.pointer, entry.binding?.ref, entry.binding?.operation]);
   const currentCoverage = new Set(bindingPlan.entries.filter(entry => entry.status === 'new' || entry.status === 'unchanged').map(coverageKey));
   if (oldPlan.configured && !bindingPlan.configured) findings.push({ status: 'needs-review', kind: 'discovery-registry-removed', path: 'arch.client-sources.json', reason: 'The current revision removed the versioned client registry and its decisions.', action: 'Confirm the removal before relying on default discovery.' });
   for (const entry of oldPlan.entries) if ((entry.status === 'new' || entry.status === 'unchanged') && entry.binding && !currentCoverage.has(coverageKey(entry))) {
     findings.push({ status: 'needs-review', kind: 'discovery-coverage-lost', path: entry.binding.module, line: entry.evidence?.line, target: entry.binding.ref, operation: entry.binding.operation,
       reason: 'Previously verified client evidence disappeared or changed in this revision.', action: 'Confirm the removal or restore the exact client-to-contract evidence.' });
+  }
+  const recognized = new Set(bindingPlan.entries.flatMap(entry => entry.evidence?.file ? [entry.evidence.file] : entry.binding ? [entry.binding.module] : []));
+  for (const path of new Set(oldPlan.entries.filter(entry => entry.status === 'unsupported' || entry.status === 'conflict').flatMap(entry => entry.evidence?.file ? [entry.evidence.file] : []))) {
+    if (!recognized.has(path)) scopeReview('discovery-candidate-unchecked', path, 'A previously recognized but unresolved client disappeared from the evidence; this is not proof that its calls are gone.');
   }
   for (const ref of oldPlan.authorized) if (!bindingPlan.authorized.includes(ref)) findings.push({ status: 'needs-review', kind: 'discovery-authorization-lost', path: 'arch.client-sources.json', ref, reason: 'The current registry no longer authorizes writes for this component.', action: 'Confirm the intended withdrawal of write authorization.' });
   for (const [side, invalid] of [['base', before.invalid], ['current', after.invalid]] as const) for (const binding of invalid) {
@@ -467,7 +507,7 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
     const operation = edge?.operations?.find(operation => operation.name === fact.operation);
     if (!edge || (fact.type === 'calls' && !operation)) add(fact, 'stale', !edge ? 'missing-relation' : 'missing-operation', 'Mapped code fact has no matching declaration.');
     else add(fact, 'matched', 'relation', 'Mapped code fact has a matching declaration.');
-    if (fact.incomplete) add(fact, 'needs-review', 'incomplete-response', 'Message escapes direct field analysis or selection is not literal.');
+    if (fact.incomplete) add({ ...fact, ...fact.issue }, 'needs-review', 'incomplete-response', 'Message escapes typed field analysis or selection is not literal.');
     const managed = declaration && canWrite(fact.binding, fact.ref) && !fact.incomplete;
     const location = declaration?.spec.architecture.source;
     const textAt = location && after.loaded.get(location.path);
@@ -553,6 +593,7 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
     else if (!entity) add(fact, 'needs-review', 'module-removed', 'Previously mapped business module is no longer declared. Check incoming references.');
   }
   findings.sort((left, right) => left.path.localeCompare(right.path, 'en') || (left.line ?? 0) - (right.line ?? 0) || JSON.stringify(left).localeCompare(JSON.stringify(right), 'en'));
-  return { report: { version: '1', base, head, worktree: Boolean(options.worktree), coverage: { files: after.loaded.size, changed: changed.size, bindings: storedMap.bindings.length, config: configPath, baseConfigPresent: Boolean(previousConfig), headBindingsPresent: headHasMap, discovery: bindingPlan.scope }, findings, bindings: bindingPlan.entries }, edits, bindingWrite, registryWrite,
+  const discovery = { ...bindingPlan.scope, previous: { ...oldPlan.scope, paths: oldPlan.paths, include: previousConfig?.include, exclude: previousConfig?.exclude }, current: { paths: bindingPlan.paths, include: config.include, exclude: config.exclude }, lostPaths: skippedPaths, removedPaths, recognized: recognized.size };
+  return { report: { version: '1', base, head, worktree: Boolean(options.worktree), coverage: { files: after.loaded.size, changed: changed.size, bindings: storedMap.bindings.length, config: configPath, baseConfigPresent: Boolean(previousConfig), headBindingsPresent: headHasMap, discovery }, findings, bindings: bindingPlan.entries }, edits, bindingWrite, registryWrite,
     config, inputs: observed, sources: after.loaded };
 }

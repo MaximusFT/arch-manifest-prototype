@@ -13,44 +13,77 @@ export const bindingKey = (entry: Binding) => JSON.stringify([entry.module, entr
 export const discoveryPath = 'arch.client-sources.json';
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const literal = (node: ts.Node | undefined) => node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : undefined;
+const codeFile = /\.[cm]?[tj]sx?$/i;
+const contractFile = /\.(?:ya?ml|json)$/i;
+const discoverable = (path: string) => safeBindingPath(path) && !path.split('/').some(part => part.startsWith('.') || /^(?:secrets?|credentials?|private|fixtures?|tests?|__tests__)(?:\.|$)/i.test(part));
+
+export function discoveryPaths(files: string[], scope: { enabled: boolean; clientDirectories: string[]; contractDirectories: string[] }) {
+  const inside = (path: string, roots: string[]) => roots.some(root => path.startsWith(`${root}/`));
+  const safe = scope.enabled ? files.filter(discoverable) : [];
+  return {
+    clients: safe.filter(path => codeFile.test(path) && inside(path, scope.clientDirectories)).sort(),
+    contracts: safe.filter(path => contractFile.test(path) && inside(path, scope.contractDirectories)).sort(),
+  };
+}
 
 function endpoints(source: ts.SourceFile, format: Source['format']) {
   const found: { export: string; member: string; path: string; verb: string; line: number }[] = [];
-  const visitMember = (name: string, node: ts.MethodDeclaration) => {
-    if (!node.body || !ts.isIdentifier(node.name)) return;
-    const member = node.name.text;
-    const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-    if (format === 'adapter') {
-      const tags = ts.getJSDocTags(node).filter(tag => tag.tagName.text === 'archEndpoint');
-      const endpoint = tags.length === 1 && typeof tags[0].comment === 'string' ? /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE) (\/\S*)$/.exec(tags[0].comment.trim()) : undefined;
-      if (endpoint) found.push({ export: name, member, line, verb: endpoint[1], path: endpoint[2] });
-      return;
-    }
+  const issues: { line: number; reason: string }[] = [];
+  const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+  const issue = (node: ts.Node, reason: string) => issues.push({ line: lineOf(node), reason });
+  const visitGenerated = (name: string, node: ts.MethodDeclaration) => {
+    if (!node.body || !/\b__request\s*\(/.test(node.body.getText(source))) return;
+    const unrecognized = () => issue(node, 'The generated client request does not declare one static method and URL.');
+    if (!ts.isIdentifier(node.name)) return unrecognized();
     const [statement] = node.body.statements;
-    if (node.body.statements.length !== 1 || !ts.isReturnStatement(statement) || !statement.expression || !ts.isCallExpression(statement.expression)) return;
+    if (node.body.statements.length !== 1 || !ts.isReturnStatement(statement) || !statement.expression || !ts.isCallExpression(statement.expression)) return unrecognized();
     const call = statement.expression;
-    if (!ts.isIdentifier(call.expression) || call.expression.text !== '__request' || !call.arguments[1] || !ts.isObjectLiteralExpression(call.arguments[1])) return;
+    if (!ts.isIdentifier(call.expression) || call.expression.text !== '__request' || !call.arguments[1] || !ts.isObjectLiteralExpression(call.arguments[1])) return unrecognized();
     const options = call.arguments[1];
-    if (options.properties.some(property => ts.isSpreadAssignment(property) || (property.name && ts.isComputedPropertyName(property.name)))) return;
+    if (options.properties.some(property => ts.isSpreadAssignment(property) || (property.name && ts.isComputedPropertyName(property.name)))) return unrecognized();
     const option = (key: string) => {
       const properties = options.properties.filter(property => ts.isPropertyAssignment(property) && property.name.getText(source).replace(/^['"]|['"]$/g, '') === key);
       return properties.length === 1 && ts.isPropertyAssignment(properties[0]) ? literal(properties[0].initializer) : undefined;
     };
     const path = option('url');
     const verb = option('method');
-    if (path?.startsWith('/') && verb && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)$/.test(verb)) found.push({ export: name, member, line, path, verb });
+    if (!path?.startsWith('/') || !verb || !/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)$/.test(verb)) return unrecognized();
+    found.push({ export: name, member: node.name.text, line: lineOf(node), path, verb });
   };
+  const handled = new Set<ts.Node>();
   for (const statement of source.statements) {
     if (!ts.canHaveModifiers(statement) || !ts.getModifiers(statement)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
     if (format === 'openapi-typescript-codegen' && ts.isClassDeclaration(statement) && statement.name) {
-      for (const member of statement.members) if (ts.isMethodDeclaration(member) && member.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword)) visitMember(statement.name.text, member);
+      for (const member of statement.members) if (ts.isMethodDeclaration(member) && member.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword)) visitGenerated(statement.name.text, member);
     } else if (format === 'adapter' && ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations) {
       if (ts.isIdentifier(declaration.name) && declaration.initializer && ts.isObjectLiteralExpression(declaration.initializer)) {
-        for (const member of declaration.initializer.properties) if (ts.isMethodDeclaration(member)) visitMember(declaration.name.text, member);
+        for (const member of declaration.initializer.properties) {
+          const tags = ts.getJSDocTags(member).filter(tag => tag.tagName.text === 'archEndpoint');
+          if (!tags.length) continue;
+          handled.add(member);
+          const endpoint = tags.length === 1 && typeof tags[0].comment === 'string' ? /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE) (\/\S*)$/.exec(tags[0].comment.trim()) : undefined;
+          const supported = (ts.isMethodDeclaration(member) && member.body) || (ts.isPropertyAssignment(member) && (ts.isArrowFunction(member.initializer) || ts.isFunctionExpression(member.initializer)));
+          const name = member.name;
+          if (endpoint && supported && name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) found.push({ export: declaration.name.text, member: name.text, line: lineOf(member), verb: endpoint[1], path: endpoint[2] });
+          else issue(member, 'The declared endpoint must be one static route on an exported adapter method or function property.');
+        }
       }
     }
   }
-  return found;
+  if (format === 'adapter') {
+    const walk = (node: ts.Node): void => {
+      if (!handled.has(node) && (ts.isMethodDeclaration(node) || ts.isPropertyAssignment(node)) && ts.getJSDocTags(node).some(tag => tag.tagName.text === 'archEndpoint')) issue(node, 'The annotated endpoint has no supported exported adapter.');
+      ts.forEachChild(node, walk);
+    };
+    walk(source);
+  }
+  const routes = new Set<string>();
+  for (const method of found) {
+    const route = `${method.verb} ${method.path}`;
+    if (routes.has(route)) issues.push({ line: method.line, reason: `More than one client member declares ${route}.` });
+    routes.add(route);
+  }
+  return { methods: found, issues };
 }
 
 export async function planBindings(read: (path: string) => Promise<string | undefined>, current: Mapping, files: string[]) {
@@ -74,11 +107,8 @@ export async function planBindings(read: (path: string) => Promise<string | unde
   };
   const clientDirectories = directories(discovery.clientDirectories, ['src']);
   const contractDirectories = directories(discovery.contractDirectories, ['api', 'contracts', 'openapi']);
-  const scope = { enabled: discovery.enabled !== false, clientDirectories, contractDirectories, inspectedClients: 0, inspectedContracts: 0 };
-  const inside = (path: string, roots: string[]) => roots.some(root => path.startsWith(`${root}/`));
-  const discoverable = (path: string) => safeBindingPath(path) && !path.split('/').some(part => part.startsWith('.') || /^(?:secrets?|credentials?|private|fixtures?|tests?|__tests__)(?:\.|$)/i.test(part));
-  const codeFile = /\.[cm]?[tj]sx?$/i;
-  const contractFile = /\.(?:ya?ml|json)$/i;
+  const scope = { enabled: discovery.enabled !== false, clientDirectories: [...new Set(clientDirectories)].sort(), contractDirectories: [...new Set(contractDirectories)].sort(), inspectedClients: 0, inspectedContracts: 0 };
+  const paths = discoveryPaths(files, scope);
   const formatNames = ['adapter', 'openapi-typescript-codegen'] as const;
   const registered: Source[] = [];
   for (const item of settings.sources) {
@@ -106,9 +136,10 @@ export async function planBindings(read: (path: string) => Promise<string | unde
   };
   const declaredContracts = new Map<string, string[]>();
   const detected: Source[] = [];
+  const unsupported = (file: string, line: number, question: string) => entries.push({ key: `${file}:${line}:${question}`, status: 'unsupported',
+    evidence: { file, line, contract: '', pointer: '', sha256: inputDigests[file] ?? '' }, question });
   if (scope.enabled) {
-    const contractFiles = files.filter(path => discoverable(path) && contractFile.test(path) && inside(path, contractDirectories));
-    const clientFiles = files.filter(path => discoverable(path) && codeFile.test(path) && inside(path, clientDirectories));
+    const { clients: clientFiles, contracts: contractFiles } = paths;
     if (contractFiles.length > 1000 || clientFiles.length > 10000) throw new Error('Too many files in client discovery; narrow the configured directories');
     for (const path of contractFiles) {
       const text = await inspect(path);
@@ -123,16 +154,23 @@ export async function planBindings(read: (path: string) => Promise<string | unde
     for (const path of clientFiles) {
       const text = await inspect(path);
       scope.inspectedClients++;
-      if (!text || !/@archEndpoint\b|\b__request\b/.test(text)) continue;
+      if (!text) continue;
+      const contracts = declaredContracts.get(path) ?? [];
+      if (!contracts.length && !/@archEndpoint\b|\b__request\b/.test(text)) continue;
       const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+      let found = registered.some(source => !source.discovered && source.module === path);
       for (const format of formatNames) {
-        const methods = endpoints(file, format);
-        if (!methods.length || registered.some(source => !source.discovered && source.module === path && source.format === format)) continue;
-        const contracts = declaredContracts.get(path) ?? [];
-        if (!contracts.length) entries.push({ key: `${path}:${format}`, status: 'unsupported', evidence: { file: path, line: methods[0].line, contract: '', pointer: '', sha256: hash(text) }, question: `Which local contract owns ${methods[0].verb} ${methods[0].path}? No exact source provenance was found.` });
+        if (registered.some(source => !source.discovered && source.module === path && source.format === format)) continue;
+        const { methods, issues } = endpoints(file, format);
+        for (const issue of issues) unsupported(path, issue.line, issue.reason);
+        found ||= Boolean(methods.length || issues.length);
+        if (!methods.length) continue;
+        if (!contracts.length) unsupported(path, methods[0].line, `Which local contract owns ${methods[0].verb} ${methods[0].path}? No exact source provenance was found.`);
         for (const contract of contracts) detected.push({ module: path, contract, format, discovered: true });
       }
+      if (!found && contracts.length) unsupported(path, 1, 'A local contract declares this client, but it has no supported exported endpoint.');
     }
+    for (const path of declaredContracts.keys()) if (!clientFiles.includes(path)) unsupported(path, 1, 'A local contract declares this client, but the client is missing or outside the inspected scope.');
   }
   const candidates = new Map<string, PlanEntry[]>();
   const explicit = registered.filter(source => !source.discovered);
@@ -146,8 +184,9 @@ export async function planBindings(read: (path: string) => Promise<string | unde
     const contract = parseContract(contractText, source.contract);
     if (!record(contract) || typeof contract.openapi !== 'string' || !/^3\.[01]\./.test(contract.openapi) || !record(contract.paths) || typeof contract['x-arch-ref'] !== 'string' || !/^api:[a-z0-9._-]+\/[a-z0-9._-]+$/.test(contract['x-arch-ref'])) throw new Error(`OpenAPI client evidence requires paths and x-arch-ref: ${source.contract}`);
     const file = ts.createSourceFile(source.module, code, ts.ScriptTarget.Latest, true);
-    const methods = endpoints(file, source.format);
-    if (!methods.length) entries.push({ key: source.module, status: 'unsupported', question: 'Which exported methods declare an endpoint in the configured client format?' });
+    const { methods, issues } = endpoints(file, source.format);
+    if (!source.discovered) for (const issue of issues) unsupported(source.module, issue.line, issue.reason);
+    if (!methods.length && !issues.length) unsupported(source.module, 1, 'Which exported methods declare an endpoint in the configured client format?');
     for (const method of methods) {
       const path = contract.paths[method.path];
       const operation = record(path) ? path[method.verb.toLowerCase()] : undefined;
@@ -195,7 +234,7 @@ export async function planBindings(read: (path: string) => Promise<string | unde
   entries.sort((left, right) => left.key.localeCompare(right.key, 'en') || (left.evidence?.contract ?? '').localeCompare(right.evidence?.contract ?? '', 'en'));
   return { entries, proposed: { version: '1' as const, bindings: proposed, ...(managed.size ? { managed: [...managed] } : {}) },
     registryWrite: nextSources.length > registered.length ? { path: discoveryPath, before: registry, after: `${JSON.stringify({ ...settings, sources: nextSources }, null, 2)}\n` } : undefined,
-    inputDigests, configured: registry !== undefined, authorized: settings.managed as string[], scope, responseSchemas };
+    inputDigests, configured: registry !== undefined, authorized: settings.managed as string[], scope, paths, responseSchemas };
 }
 
 export function contradictsResponse(schema: { root: unknown; schemas: Record<string, unknown> }, path: string) {

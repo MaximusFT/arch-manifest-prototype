@@ -109,6 +109,61 @@ test('F1 preserves contract paths across transparent expressions and typed lengt
   assert.deepEqual((await cli('maintain', ...args)).report.outputs, []);
 });
 
+for (const [body, expected] of [
+  ['return response.items.map(item => item.id.length);', 'items[].id'],
+  ['const {name: {length}} = response; return length;', 'name'],
+  ['const {nested} = response; return nested.Tier;', 'nested.Tier'],
+  ['const {nested: alias} = response; const copied = alias; return copied!.Tier;', 'nested.Tier'],
+]) test(`S1 writes exactly ${expected} for ${body}`, async context => {
+  const { root, file, cli, commit } = await fixture(context);
+  const initial = original.replace('return response.name;', 'return response.tier;').replace('"usedFields":["name"]', '"usedFields":["tier"]');
+  await writeFile(file, initial);
+  assert.equal((await cli('extract')).code, 0);
+  const base = await commit('Verified initial response usage');
+  await writeFile(file, initial.replace('return response.tier;', body));
+  const head = await commit('Change only the typed response read');
+  const args = ['--base', base, '--worktree'];
+  const committed = await cli('audit', '--base', base, '--head', head, '--strict');
+  const worktree = await cli('audit', ...args, '--strict');
+  assert.equal(committed.code, 1, committed.error);
+  assert.equal(worktree.code, 1, worktree.error);
+  const preview = await cli('maintain', ...args, '--patch', '--json');
+  assert.equal(preview.report.blocked, false);
+  const applied = await cli('maintain', ...args, '--apply', '--expected', head, '--plan', preview.report.planId);
+  assert.equal(applied.code, 0, applied.error);
+  assert.equal((await cli('check')).code, 0);
+  assert.equal((await cli('audit', ...args, '--strict', '--verify-catalog')).code, 0);
+  const [entity] = await parseCatalogYaml(await readFile(join(root, 'arch.catalog.yaml'), 'utf8'));
+  const response = entity.spec.architecture.interactions[0].operations[0].response;
+  assert.deepEqual(response.usedFields, [expected]);
+  assert.deepEqual(response.selectedFields, ['name', 'tier', 'nested.Tier']);
+  assert.deepEqual((await cli('maintain', ...args)).report.outputs, []);
+});
+
+test('S1 refuses a mixed plan without changing either JSON, YAML, code or index', async context => {
+  const { root, file, base, cli, commit } = await fixture(context);
+  const registry = join(root, 'arch.client-sources.json');
+  await writeFile(registry, JSON.stringify({ version: '1', managed: [], sources: [] }));
+  const source = original.replace('return response.name;', 'const {nested: value} = response; return other.get().name + (value as any)[unknownKey];');
+  await writeFile(file, source);
+  const head = await commit('Safe new call and an unverified response path');
+  const flags = ['--base', base, '--worktree'];
+  const before = await Promise.all([file, registry, join(root, 'arch.bindings.json'), join(root, 'arch.catalog.yaml')].map(path => readFile(path)));
+  const index = await git(root, ['write-tree']);
+  for (const contextArgs of [['--head', head], ['--worktree']]) {
+    const outcome = await cli('audit', '--base', base, ...contextArgs, '--strict');
+    assert.equal(outcome.code, 1, outcome.error);
+    assert.ok(outcome.report.findings.some(entry => entry.kind === 'incomplete-response' && entry.operation === 'Get' && entry.target === 'api:audit/customer'));
+    assert.ok(outcome.report.findings.some(entry => entry.kind === 'missing-relation' && entry.target === 'api:other/customer'));
+    assert.ok(!outcome.report.findings.some(entry => entry.kind === 'removed-used-field' && entry.target === 'api:audit/customer'));
+  }
+  const preview = await cli('maintain', ...flags, '--patch', '--json');
+  assert.equal(preview.report.blocked, true);
+  assert.equal((await cli('maintain', ...flags, '--apply', '--expected', head, '--plan', preview.report.planId)).code, 2);
+  assert.equal(await git(root, ['write-tree']), index);
+  assert.deepEqual(await Promise.all([file, registry, join(root, 'arch.bindings.json'), join(root, 'arch.catalog.yaml')].map(path => readFile(path))), before);
+});
+
 test('F2 refuses to assign an annotated multi-declarator statement to either sibling', async context => {
   const { root, file, base, cli } = await fixture(context);
   const args = ['--base', base, '--worktree'];
@@ -265,6 +320,54 @@ test('F3 reports each known dynamic import form but does not classify an ordinar
   assert.deepEqual((await cli('maintain', ...flags)).report.outputs, []);
 });
 
+test('S3 composed module paths reach the same review boundary as a literal import', async context => {
+  const { root, file, base, cli } = await fixture(context);
+  await writeFile(join(root, 'src/widget.ts'), 'export const widget = 1;\n');
+  const text = original.replace('export function show', 'export async function show').replace('return response.name;', `
+  const tail = 'ports';
+  const widget = await import('./' + 'widget.ts');
+  return response.name + (await import('./' + 'ports.ts')).other.get().name + (await import(\`./\${tail}.ts\`)).other.get().name + widget.widget;`);
+  await writeFile(file, text);
+  const flags = ['--base', base, '--worktree'];
+  const audited = await cli('audit', ...flags, '--strict');
+  assert.equal(audited.code, 1, audited.error);
+  assert.equal(audited.report.findings.filter(entry => entry.kind === 'unmapped-code' && entry.path === 'src/ui.ts').length, 2);
+  assert.equal((await cli('maintain', ...flags)).report.blocked, true);
+});
+
+for (const [style, member] of [
+  ['method', 'lookup() { return { name: "x" }; }'],
+  ['arrow', 'lookup: () => ({ name: "x" })'],
+  ['async arrow', 'lookup: async () => ({ name: "x" })'],
+  ['function expression', 'lookup: function () { return { name: "x" }; }'],
+]) test(`S3 discovers the same typed operation from a ${style}`, async context => {
+  const { root, file, base, cli, commit } = await fixture(context);
+  await mkdir(join(root, 'api'));
+  await writeFile(join(root, 'api/cat.json'), JSON.stringify({ openapi: '3.0.3', 'x-arch-ref': 'api:audit/cat', 'x-arch-clients': ['src/cat.ts'], paths: { '/entry': { get: { operationId: 'Lookup', responses: { '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/Result' } } } } } } } }, components: { schemas: { Result: { type: 'object', additionalProperties: false, properties: { name: { type: 'string' } } } } } }));
+  await writeFile(join(root, 'src/cat.ts'), `export const cat = {\n/** @archEndpoint GET /entry */\n${member}\n};\n`);
+  await writeFile(join(root, 'arch.client-sources.json'), JSON.stringify({ version: '1', managed: ['component:audit/ui'], sources: [] }));
+  await writeFile(file, original.replace('export function show', 'import { cat } from "./cat.ts";\nexport async function show').replace('return response.name;', 'return (await cat.lookup()).name + response.name;'));
+  const head = await commit('Add the adapter and exact client provenance');
+  const flags = ['--base', base, '--worktree'];
+  const discovered = await cli('bindings', 'plan', ...flags, '--strict');
+  assert.equal(discovered.code, 1, discovered.error);
+  const entry = discovered.report.bindings.find(item => item.binding?.ref === 'api:audit/cat');
+  assert.deepEqual([entry.binding.operation, entry.calls[0].ref, entry.evidence.pointer], ['Lookup', 'component:audit/ui', '/paths/~1entry/get']);
+  const preview = await cli('maintain', ...flags, '--patch', '--json');
+  assert.equal(preview.report.blocked, false);
+  assert.equal((await cli('maintain', ...flags, '--apply', '--expected', head, '--plan', preview.report.planId)).code, 0);
+  const [entity] = await parseCatalogYaml(await readFile(join(root, 'arch.catalog.yaml'), 'utf8'));
+  assert.deepEqual(entity.spec.architecture.interactions.find(edge => edge.target === 'api:audit/cat').operations[0].response.usedFields, ['name']);
+  assert.equal((await cli('check')).code, 0);
+  assert.deepEqual((await cli('maintain', ...flags)).report.outputs, []);
+  if (style === 'method') {
+    await writeFile(join(root, 'src/cat.ts'), `export const cat = {\n/** @archEndpoint GET /entry */\n${member},\n/** @archEndpoint GET /unknown */\nother: makeFunction()\n};\n`);
+    const mixed = await cli('maintain', ...flags, '--patch', '--json');
+    assert.equal(mixed.report.blocked, true);
+    assert.ok(mixed.report.findings.some(finding => finding.kind === 'binding-unsupported' && finding.path === 'src/cat.ts' && finding.line === 5));
+  }
+});
+
 test('F4 reports a disappeared pre-binding candidate from the base Git tree', async context => {
   const { root, file, cli, commit } = await fixture(context);
   const registry = join(root, 'arch.client-sources.json');
@@ -284,6 +387,74 @@ test('F4 reports a disappeared pre-binding candidate from the base Git tree', as
   await writeFile(registry, registered);
   await writeFile(definition, 'invalid local contract');
   assert.deepEqual(await cli(...flags), result);
+});
+
+test('S2 CI cannot drop an unresolved or same-commit client by disabling discovery', async context => {
+  const { root, file, base, cli, commit } = await fixture(context);
+  const registry = join(root, 'arch.client-sources.json');
+  const module = 'src/unproven.ts';
+  await writeFile(join(root, module), 'export const adapter = {\n/** @archEndpoint GET /entry */\nget() { return { name: "example" }; }\n};\n');
+  await writeFile(file, original.replace('export function show', 'import { adapter } from "./unproven.ts";\nexport function show').replace('return response.name;', 'return adapter.get().name + response.name;'));
+  const recognized = await commit('Recognizable client without proof');
+  const first = await cli('audit', '--base', base, '--head', recognized, '--strict');
+  assert.equal(first.code, 1, first.error);
+  assert.ok(first.report.findings.some(entry => entry.kind === 'binding-unsupported' && entry.path === module));
+  await writeFile(registry, JSON.stringify({ version: '1', managed: [], sources: [], discovery: { enabled: false } }));
+  const disabled = await commit('Disable discovery without changing product code');
+  const ci = prior => spawnSync(process.execPath, [fileURLToPath(new URL('../examples/rollout/ci-check.mjs', import.meta.url)),
+    '--cli', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), '--root', root, '--base', prior, '--head', disabled, '--strict'], { encoding: 'utf8' });
+  const reports = [];
+  for (const prior of [recognized, base]) {
+    const args = ['audit', '--base', prior, '--head', disabled, '--strict'];
+    reports.push(await cli(...args));
+  }
+  assert.deepEqual(reports.map(result => result.code), [1, 1]);
+  for (const [index, report] of reports.entries()) {
+    assert.ok(report.report.findings.some(entry => entry.kind === 'discovery-disabled'));
+    assert.ok(report.report.coverage.discovery.lostPaths.includes(module));
+    const checked = ci([recognized, base][index]);
+    assert.equal(checked.status, 1, checked.stderr);
+    assert.ok(JSON.parse(checked.stdout).findings.some(entry => entry.kind === 'discovery-disabled'));
+  }
+  const before = await Promise.all([file, registry, join(root, 'arch.bindings.json'), join(root, 'arch.catalog.yaml')].map(path => readFile(path)));
+  const index = await git(root, ['write-tree']);
+  const flags = ['--base', base, '--worktree'];
+  const preview = await cli('maintain', ...flags, '--patch', '--json');
+  assert.equal(preview.report.blocked, true);
+  assert.equal((await cli('maintain', ...flags, '--apply', '--expected', disabled, '--plan', preview.report.planId)).code, 2);
+  assert.equal(await git(root, ['write-tree']), index);
+  assert.deepEqual(await Promise.all([file, registry, join(root, 'arch.bindings.json'), join(root, 'arch.catalog.yaml')].map(path => readFile(path))), before);
+  const pinned = await cli('audit', '--base', recognized, '--head', disabled, '--strict');
+  await writeFile(registry, '{broken');
+  assert.deepEqual(await cli('audit', '--base', recognized, '--head', disabled, '--strict'), pinned);
+});
+
+test('S2 compares paths even when discovery counts are unchanged', async context => {
+  const { root, cli, commit } = await fixture(context);
+  const registry = join(root, 'arch.client-sources.json');
+  for (const area of ['first', 'second']) {
+    await mkdir(join(root, 'src', area));
+    await writeFile(join(root, 'src', area, 'entry.ts'), `export const area = '${area}';\n`);
+  }
+  const configFor = (...clientDirectories) => JSON.stringify({ version: '1', managed: [], sources: [], discovery: { clientDirectories, contractDirectories: [] } });
+  await writeFile(registry, configFor('src/first', 'src/unused'));
+  const base = await commit('Search the original directory');
+  await writeFile(registry, configFor('src/unused', 'src/first'));
+  const reordered = await commit('Change only directory order');
+  assert.equal((await cli('audit', '--base', base, '--head', reordered, '--strict')).code, 0);
+  await writeFile(registry, configFor('src/second', 'src/unused'));
+  const head = await commit('Switch to a different directory with the same count');
+  const report = await cli('audit', '--base', base, '--head', head, '--strict');
+  assert.equal(report.code, 1, report.error);
+  const discovery = report.report.coverage.discovery;
+  assert.equal(discovery.previous.inspectedClients, discovery.inspectedClients);
+  assert.deepEqual(discovery.lostPaths, ['src/first/entry.ts']);
+  assert.deepEqual(discovery.current.paths.clients, ['src/second/entry.ts']);
+  await writeFile(registry, configFor());
+  const empty = await cli('audit', '--base', base, '--worktree', '--strict');
+  assert.equal(empty.code, 1, empty.error);
+  assert.equal(empty.report.coverage.discovery.enabled, true);
+  assert.deepEqual(empty.report.coverage.discovery.current.paths.clients, []);
 });
 
 test('M-07 integration tolerates checkout CRLF and check distinguishes EOL from edited YAML', async context => {
@@ -459,7 +630,7 @@ test('M-08 M-09 discover two clients without a map, refuse stale plans, then wri
   assert.ok(report.report.bindings.some(entry => entry.status === 'changed' && entry.evidence.file === 'src/adapter.ts'));
 });
 
-test('F5 starts without either JSON and CI detects a third client without registry edits', async context => {
+test('F5 S3 follows one client history from empty JSON through a confirmed move and conflicts', async context => {
   const { root, file, cli, commit } = await fixture(context);
   await mkdir(join(root, 'api'));
   const registry = join(root, 'arch.client-sources.json');
@@ -503,6 +674,15 @@ test('F5 starts without either JSON and CI detects a third client without regist
     assert.equal(preview.code, 0, preview.error);
     assert.deepEqual(preview.report.outputs.map(item => item.path).sort(), ['arch.bindings.json', 'arch.catalog.yaml', 'arch.client-sources.json', 'src/ui.ts']);
     for (const { path } of preview.report.outputs) assert.ok(preview.report.patch.includes(`+++ b/after/${path}`), path);
+    if (!sequence) {
+      const path = join(root, 'src/first.ts');
+      const originalSource = await readFile(path, 'utf8');
+      await writeFile(path, `${originalSource}\n// Changed after the preview\n`);
+      const stale = await cli('maintain', ...flags, '--apply', '--expected', head, '--plan', preview.report.planId);
+      assert.equal(stale.code, 2);
+      assert.match(stale.error, /Reviewed plan/);
+      await writeFile(path, originalSource);
+    }
     const applied = await cli('maintain', ...flags, '--apply', '--expected', head, '--plan', preview.report.planId);
     assert.equal(applied.code, 0, applied.error);
     assert.deepEqual((await cli('maintain', ...flags)).report.outputs, []);
@@ -542,11 +722,56 @@ test('F5 starts without either JSON and CI detects a third client without regist
   assert.equal(conflicting.report.blocked, true);
   assert.ok(conflicting.report.findings.some(entry => entry.kind === 'response-contract-disagreement' && entry.field === 'name'));
   await writeFile(firstContract, before);
+
+  const arrow = firstCode.replace('get() { return { name: "example" }; }', 'get: () => ({ name: "example" })');
+  await writeFile(firstModule, arrow);
+  const arrowHead = await commit('Use an arrow for the existing verified route');
+  assert.equal((await cli('audit', '--base', reviewed, '--head', arrowHead, '--strict')).code, 0);
+  assert.deepEqual((await cli('maintain', '--base', reviewed, '--worktree')).report.outputs, []);
+
+  const movedPath = 'src/relocated.ts';
+  await rename(firstModule, join(root, movedPath));
+  await writeFile(file, consumerCode.replace('./first.ts', './relocated.ts'));
+  await writeFile(firstContract, before.replace('src/first.ts', movedPath));
+  const moved = await commit('Relocate without changing the route');
+  const movedFlags = ['--base', arrowHead, '--worktree'];
+  const review = await cli('maintain', ...movedFlags, '--patch', '--json');
+  assert.equal(review.report.blocked, true);
+  assert.ok(review.report.findings.some(entry => entry.kind === 'discovery-coverage-lost' && entry.target === 'api:audit/first'));
+  assert.equal((await cli('maintain', ...movedFlags, '--apply', '--expected', moved, '--plan', review.report.planId)).code, 2);
+  const authorizedRegistry = originalRegistry.replace('src/first.ts', movedPath);
+  await writeFile(registry, authorizedRegistry);
+  await writeFile(map, JSON.stringify({ ...current, bindings: current.bindings.map(entry => entry.module === 'src/first.ts' ? { ...entry, module: movedPath } : entry) }));
+  const accepted = await commit('Owner confirms the relocation of the same contract');
+  assert.equal((await cli('audit', '--base', accepted, '--head', accepted, '--strict', '--verify-catalog')).code, 0);
+  assert.deepEqual((await cli('maintain', '--base', accepted, '--worktree')).report.outputs, []);
+
+  const competing = join(root, 'api/competing.json');
+  await writeFile(competing, before.replace('src/first.ts', movedPath).replace('api:audit/first', 'api:audit/competing'));
+  const disputed = await commit('Two providers claim the same route and operation');
+  const disputedFlags = ['--base', accepted, '--worktree'];
+  const dispute = await cli('maintain', ...disputedFlags, '--patch', '--json');
+  assert.equal(dispute.report.blocked, true);
+  assert.deepEqual(dispute.report.bindings.filter(entry => entry.status === 'conflict').map(entry => entry.binding.ref).sort(), ['api:audit/competing', 'api:audit/first']);
+  assert.equal((await cli('maintain', ...disputedFlags, '--apply', '--expected', disputed, '--plan', dispute.report.planId)).code, 2);
+  await rm(competing);
+  const restored = await commit('Owner confirms the original provider');
+  assert.equal((await cli('audit', '--base', disputed, '--head', restored, '--strict')).code, 0);
+  assert.deepEqual((await cli('maintain', '--base', restored, '--worktree')).report.outputs, []);
+
   await rm(registry);
   const revoked = await commit('Registry was removed');
-  const removed = await cli('audit', '--base', reviewed, '--head', revoked, '--strict');
+  const removed = await cli('audit', '--base', restored, '--head', revoked, '--strict');
   assert.equal(removed.code, 1, removed.error);
   assert.ok(removed.report.findings.some(entry => entry.kind === 'discovery-authorization-lost'));
+  await writeFile(registry, authorizedRegistry);
+  const reauthorized = await commit('Owner restores scoped write approval');
+  await writeFile(file, (await readFile(file, 'utf8')).replace('third.get().name + ', '').replace(/^import \{ third \}.*\n/m, ''));
+  const last = await commit('Remove the last third-client caller');
+  const unused = await cli('maintain', '--base', reauthorized, '--worktree', '--patch', '--json');
+  assert.equal(unused.report.blocked, true);
+  assert.ok(unused.report.bindings.some(entry => entry.status === 'orphaned' && entry.binding.ref === 'api:audit/third'));
+  assert.equal((await cli('maintain', '--base', reauthorized, '--worktree', '--apply', '--expected', last, '--plan', unused.report.planId)).code, 2);
 });
 
 test('F6 previews exact text without changing bytes and reuses the same reviewed plan', async context => {
@@ -569,6 +794,27 @@ test('F6 previews exact text without changing bytes and reuses the same reviewed
   const reverse = spawnSync('git', ['-C', root, 'apply', '-p2', '--reverse', '--check', '--'], { input: preview.report.patch, encoding: 'utf8' });
   assert.equal(reverse.status, 0, reverse.stderr);
   assert.deepEqual((await cli('maintain', ...args, '--patch', '--json')).report.outputs, []);
+});
+
+test('S4a patch preserves CRLF and missing final newline under Git autocrlf', async context => {
+  const { root, file, base, cli } = await fixture(context);
+  const text = original.replace('return response.name;', 'return response.tier;').trimEnd().replaceAll('\n', '\r\n');
+  await writeFile(file, text);
+  const flags = ['--base', base, '--worktree'];
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'maintain', '--root', root, ...flags, '--patch', '--json'],
+    { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.autocrlf', GIT_CONFIG_VALUE_0: 'true' } });
+  assert.equal(result.status, 0, result.stderr);
+  const preview = JSON.parse(result.stdout);
+  assert.match(preview.patch, /^\+.*@arch response.*"usedFields":\["tier"\]\}\r$/m);
+  assert.match(preview.patch, /\\ No newline at end of file/);
+  const check = direction => spawnSync('git', ['-C', root, '-c', 'core.autocrlf=false', 'apply', '-p2', '--check', ...direction, '--'], { input: preview.patch, encoding: 'utf8' });
+  const forward = check([]);
+  assert.equal(forward.status, 0, forward.stderr);
+  assert.equal((await cli('maintain', ...flags, '--apply', '--expected', base, '--plan', preview.planId)).code, 0);
+  const after = await readFile(file, 'utf8');
+  assert.equal(after, text.replace('"usedFields":["name"]', '"usedFields":["tier"]'));
+  const reverse = check(['--reverse']);
+  assert.equal(reverse.status, 0, reverse.stderr);
 });
 
 test('M-11 modifies a multiline response while preserving CRLF and adjacent declarations', async context => {

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { rollout } from '../src/rollout.ts';
 import { git } from '../src/audit.ts';
@@ -86,4 +88,73 @@ test('F9 reports an unpacked project and refuses to resume after a monorepo inpu
   assert.equal(resume.status, 'failed');
   assert.match(await readFile(join(resume.run, 'journal.json'), 'utf8'), /worker\/arch.config.yaml/);
   assert.equal(await readFile(join(artifacts, 'latest.json'), 'utf8'), latest);
+  await rm(join(full.run, 'batch-1.json'));
+  await assert.rejects(rollout(scope, { aggregate: true, resume: basename(full.run) }), /checkpoint.*batch-1\.json/i);
+  assert.equal(await readFile(join(artifacts, 'latest.json'), 'utf8'), latest);
+});
+
+test('S4c authenticates the completeness of each batch receipt and refuses an interrupted index write', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'arch-checkpoint-'));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const artifacts = join(root, 'artifacts');
+  await mkdir(artifacts, { mode: 0o700 });
+  const repositories = [];
+  for (const id of ['one', 'two', 'three']) {
+    const path = join(root, id);
+    repositories.push({ id, path: id });
+    await mkdir(path);
+    await writeFile(join(path, 'arch.config.yaml'), JSON.stringify({ version: '0.1', namespace: id, application: `component:${id}/app`, defaults: { system: 'system:example/platform', owner: `group:${id}/team`, lifecycle: 'production' }, include: ['**/*.ts'], output: 'arch.catalog.yaml' }));
+    await writeFile(join(path, 'app.ts'), '// @arch component app service -- Own component\n');
+    await git(path, ['init', '-q']);
+    await git(path, ['add', '.']);
+    await git(path, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Fixture']);
+  }
+  const scope = join(root, 'scope.json');
+  await writeFile(scope, JSON.stringify({ version: '1', roots: [], repositories, exclude: [], mode: 'plan', batchSize: 1, artifactDirectory: 'artifacts' }));
+  const full = await rollout(scope, { aggregate: true });
+  assert.equal(full.status, 'complete');
+  const latest = join(artifacts, 'latest.json');
+  const pinned = await readFile(latest);
+  for (const [label, file, contents, expected] of [
+    ['first', 'batch-1.json', undefined, /checkpoint.*batch-1\.json/i],
+    ['middle', 'batch-2.json', undefined, /checkpoint.*batch-2\.json/i],
+    ['last', 'batch-3.json', undefined, /checkpoint.*batch-3\.json/i],
+    ['index', 'checkpoint.json', '{"payload":"changed"}', /checkpoint index is corrupt/i],
+    ['old', 'checkpoint.json', '{"version":"1"}', /older unverified format/i],
+    ['receipt', 'batch-2.json', '{}', /digest mismatch.*batch-2/i],
+    ['extra', 'batch-4.json', '{}', /unlisted groups.*batch-4/i],
+  ]) {
+    const run = join(artifacts, `run-${label}`);
+    await cp(full.run, run, { recursive: true });
+    if (contents === undefined) await rm(join(run, file)); else await writeFile(join(run, file), contents);
+    await assert.rejects(rollout(scope, { aggregate: true, resume: basename(run) }), expected);
+    assert.deepEqual(await readFile(latest), pinned);
+  }
+  const before = new Set(await readdir(artifacts));
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { dirname, join, basename } from 'node:path';
+    const rename = fs.promises.rename;
+    fs.promises.rename = async (from, to) => {
+      if (basename(from) === 'checkpoint.next' && fs.existsSync(join(dirname(from), 'batch-1.json'))) process.exit(41);
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+    const { rollout } = await import(process.argv[1]);
+    await rollout(process.argv[2], { aggregate: true });
+  `, new URL('../src/rollout.ts', import.meta.url).href, scope], { encoding: 'utf8' });
+  assert.equal(interrupted.status, 41, interrupted.stderr);
+  const [unsealed] = (await readdir(artifacts)).filter(name => !before.has(name));
+  await assert.rejects(rollout(scope, { aggregate: true, resume: unsealed }), /checkpoint.*interrupted/i);
+  assert.deepEqual(await readFile(latest), pinned);
+
+  const paused = await rollout(scope, { aggregate: true, batches: 2 });
+  assert.equal(paused.status, 'paused');
+  assert.deepEqual(await readFile(latest), pinned);
+  const processResult = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'aggregate', '--scope', scope, '--resume', basename(paused.run)], { encoding: 'utf8' });
+  assert.equal(processResult.status, 0, processResult.stderr);
+  const resumed = JSON.parse(processResult.stdout);
+  assert.equal(resumed.reused, 2);
+  assert.deepEqual(await readFile(join(resumed.run, 'combined.yaml')), await readFile(join(full.run, 'combined.yaml')));
 });
