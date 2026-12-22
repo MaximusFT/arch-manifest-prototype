@@ -10,10 +10,11 @@ const receipt = '.arch/integration-v1.json';
 const marker = '<!-- architecture-catalog-toolkit:start -->';
 const end = '<!-- architecture-catalog-toolkit:end -->';
 const legacyRule = `${marker}\nFor business-boundary changes, follow \`${skill}\` and \`${guide}\`. Run the local audit before finishing. Do not infer runtime traffic or publish results externally.\n${end}\n`;
-const rule = `${marker}\nFor business-boundary changes, follow \`${skill}\` and \`${guide}\`. Review \`arch bindings plan\` even when no map exists, then run the local audit. Do not infer runtime traffic or publish results externally.\n${end}\n`;
+const previousRule = `${marker}\nFor business-boundary changes, follow \`${skill}\` and \`${guide}\`. Review \`arch bindings plan\` even when no map exists, then run the local audit. Do not infer runtime traffic or publish results externally.\n${end}\n`;
+const rule = `${marker}\nFor business-boundary changes, follow \`${skill}\` and \`${guide}\`. Review \`arch bindings plan\` even when neither client JSON exists. Inspect the local \`arch maintain --patch\` before any authorized write. Never guess contract links or publish review output externally.\n${end}\n`;
 const legacyTemplates = new Map([
-  [skill, '7547c31ceeb98d37b46781f9e42c2f2728f0b6af99914f194f71e78265150b45'],
-  [guide, '97a713a7527732c3dc501ea655e1e251942cda6dcd18f3d8e65960779d964d39'],
+  [skill, ['7547c31ceeb98d37b46781f9e42c2f2728f0b6af99914f194f71e78265150b45', '21226a461773c1336dc63d661dae3b9abcb792f800c746f3b1903bd78c552327']],
+  [guide, ['97a713a7527732c3dc501ea655e1e251942cda6dcd18f3d8e65960779d964d39', '364bb14b8e573892d2d381e468eb25942739119a3111979f79c791831c707cb0']],
 ]);
 
 export async function integrate(root: string, mode: 'preview' | 'install' | 'remove') {
@@ -34,9 +35,9 @@ export async function integrate(root: string, mode: 'preview' | 'install' | 'rem
   const agents = resolve(rootPath, 'AGENTS.md');
   const current = await read(agents);
   const newline = current?.includes('\r\n') ? '\r\n' : '\n';
-  const legacySuffix = legacyRule.replaceAll('\n', newline);
-  const legacy = current?.endsWith(legacySuffix);
-  const suffixText = legacy ? legacySuffix : rule.replaceAll('\n', newline);
+  const legacySuffix = [legacyRule, previousRule].map(previous => previous.replaceAll('\n', newline)).find(previous => current?.endsWith(previous));
+  const legacy = legacySuffix !== undefined;
+  const suffixText = legacySuffix ?? rule.replaceAll('\n', newline);
   const suffix = current?.endsWith(suffixText);
   if (current?.includes(marker) && !suffix) throw new Error('Existing integration block was edited; review manually');
   const candidates = [skill, guide].map((file, index) => ({ file, template: templates[index] }));
@@ -48,7 +49,7 @@ export async function integrate(root: string, mode: 'preview' | 'install' | 'rem
   const planned: { path: string; old?: string; next?: string }[] = [];
   for (const { file, template } of candidates) {
     const old = await read(resolve(rootPath, file));
-    const previous = legacy && ownership?.files.includes(file) && old !== undefined && checksum(canonicalLines(old)) === legacyTemplates.get(file);
+    const previous = legacy && ownership?.files.includes(file) && old !== undefined && legacyTemplates.get(file)?.includes(checksum(canonicalLines(old)));
     if (old !== undefined && !previous && canonicalLines(old) !== canonicalLines(template)) throw new Error(`User-owned ${file}; preserve it and integrate manually`);
     if (mode === 'remove' ? old !== undefined && ownership?.files.includes(file) : old === undefined) planned.push({ path: file, old, next: mode === 'remove' ? undefined : template });
   }

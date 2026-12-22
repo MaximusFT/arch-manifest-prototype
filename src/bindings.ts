@@ -2,9 +2,9 @@ import ts from 'typescript';
 import { parseDocument } from 'yaml';
 import { createHash } from 'node:crypto';
 
-export type Binding = { module: string; export: string; member: string; ref: string; type: 'calls' | 'reads' | 'writes'; operation?: string; responseType?: string; selectArgument?: number };
+export type Binding = { module: string; export: string; member: string; ref: string; type: 'calls' | 'reads' | 'writes'; operation?: string; responseType?: string; selectArgument?: number; origin?: { contract: string; pointer: string; operationSha256: string } };
 export type Mapping = { version: '1'; bindings: Binding[]; managed?: string[] };
-type Source = { module: string; contract: string; format: 'openapi-typescript-codegen' | 'adapter' };
+type Source = { module: string; contract: string; format: 'openapi-typescript-codegen' | 'adapter'; discovered?: true };
 type PlanEntry = { key: string; status: 'new' | 'unchanged' | 'changed' | 'orphaned' | 'conflict' | 'unsupported'; binding?: Binding;
   evidence?: { file: string; line: number; contract: string; pointer: string; sha256: string }; question?: string; calls?: { path: string; line: number; ref: string }[] };
 export const safeBindingPath = (path: string) => /^(?:[\w.-]+\/)*[\w.-]+$/.test(path) && !path.split('/').some(part => ['.', '..', '.git', 'node_modules', 'vendor', '.local', '.demo'].includes(part));
@@ -53,35 +53,97 @@ function endpoints(source: ts.SourceFile, format: Source['format']) {
   return found;
 }
 
-export async function planBindings(read: (path: string) => Promise<string | undefined>, current: Mapping) {
+export async function planBindings(read: (path: string) => Promise<string | undefined>, current: Mapping, files: string[]) {
   const registry = await read(discoveryPath);
   const entries: PlanEntry[] = [];
+  const responseSchemas = new Map<string, { root: unknown; schemas: Record<string, unknown> }>();
   const managed = new Set(current.managed ?? []);
   const inputDigests: Record<string, string> = {};
-  if (registry === undefined) return { entries, proposed: current, inputDigests, configured: false };
-  inputDigests[discoveryPath] = hash(registry);
-  const settings: unknown = parseJson(registry);
-  if (!record(settings) || settings.version !== '1' || Object.keys(settings).some(key => !['version', 'managed', 'sources'].includes(key)) ||
+  if (registry !== undefined) inputDigests[discoveryPath] = hash(registry);
+  const settings: unknown = registry === undefined ? { version: '1', managed: [], sources: [] } : parseJson(registry);
+  if (!record(settings) || settings.version !== '1' || Object.keys(settings).some(key => !['version', 'managed', 'sources', 'discovery'].includes(key)) ||
     !Array.isArray(settings.sources) || settings.sources.length > 1000 || !Array.isArray(settings.managed) || settings.managed.length > 1000 ||
     settings.managed.some(ref => typeof ref !== 'string' || !/^component:[a-z0-9._-]+\/[a-z0-9._-]+$/.test(ref))) throw new Error('Invalid arch.client-sources.json');
   for (const ref of settings.managed) managed.add(ref);
-  const candidates = new Map<string, PlanEntry[]>();
-  const modules = new Set<string>();
+  const discovery = settings.discovery ?? {};
+  if (!record(discovery) || Object.keys(discovery).some(key => !['enabled', 'clientDirectories', 'contractDirectories'].includes(key)) || (discovery.enabled !== undefined && typeof discovery.enabled !== 'boolean')) throw new Error('Invalid client discovery settings');
+  const directories = (value: unknown, fallback: string[]) => {
+    if (value === undefined) return fallback;
+    if (!Array.isArray(value) || value.length > 32 || value.some(path => typeof path !== 'string' || !safeBindingPath(path) || path.split('/').some(part => part.startsWith('.')))) throw new Error('Expected bounded local client discovery directories');
+    return value as string[];
+  };
+  const clientDirectories = directories(discovery.clientDirectories, ['src']);
+  const contractDirectories = directories(discovery.contractDirectories, ['api', 'contracts', 'openapi']);
+  const scope = { enabled: discovery.enabled !== false, clientDirectories, contractDirectories, inspectedClients: 0, inspectedContracts: 0 };
+  const inside = (path: string, roots: string[]) => roots.some(root => path.startsWith(`${root}/`));
+  const discoverable = (path: string) => safeBindingPath(path) && !path.split('/').some(part => part.startsWith('.') || /^(?:secrets?|credentials?|private|fixtures?|tests?|__tests__)(?:\.|$)/i.test(part));
+  const codeFile = /\.[cm]?[tj]sx?$/i;
+  const contractFile = /\.(?:ya?ml|json)$/i;
+  const formatNames = ['adapter', 'openapi-typescript-codegen'] as const;
+  const registered: Source[] = [];
   for (const item of settings.sources) {
-    if (!record(item) || Object.keys(item).some(key => !['module', 'contract', 'format'].includes(key)) || typeof item.module !== 'string' || !safeBindingPath(item.module) || !/\.[cm]?[tj]s$/.test(item.module) ||
-      typeof item.contract !== 'string' || !safeBindingPath(item.contract) || !/\.(?:ya?ml|json)$/.test(item.contract) || !['adapter', 'openapi-typescript-codegen'].includes(String(item.format))) throw new Error('Invalid local client source entry');
-    const source = item as Source;
-    modules.add(source.module);
-    const [code, contractText] = await Promise.all([read(source.module), read(source.contract)]);
+    if (!record(item) || Object.keys(item).some(key => !['module', 'contract', 'format', 'discovered'].includes(key)) || typeof item.module !== 'string' || !safeBindingPath(item.module) || !codeFile.test(item.module) ||
+      typeof item.contract !== 'string' || !safeBindingPath(item.contract) || !contractFile.test(item.contract) || !formatNames.includes(item.format as Source['format']) || (item.discovered !== undefined && item.discovered !== true)) throw new Error('Invalid local client source entry');
+    registered.push(item as Source);
+  }
+  let bytes = 0;
+  const cached = new Map<string, string | undefined>();
+  const inspect = async (path: string) => {
+    if (cached.has(path)) return cached.get(path);
+    const text = await read(path);
+    cached.set(path, text);
+    if (text !== undefined) {
+      bytes += Buffer.byteLength(text);
+      if (bytes > 40 * 1024 * 1024) throw new Error('Client evidence exceeds 40 MiB; narrow discovery directories');
+      inputDigests[path] = hash(text);
+    }
+    return text;
+  };
+  const parseContract = (text: string, path: string): unknown => {
+    const yaml = parseDocument(text, { uniqueKeys: true, schema: 'core' });
+    if (yaml.errors.length || yaml.warnings.length) throw new Error(`Invalid OpenAPI client evidence: ${path}`);
+    return yaml.toJS({ maxAliasCount: 0 });
+  };
+  const declaredContracts = new Map<string, string[]>();
+  const detected: Source[] = [];
+  if (scope.enabled) {
+    const contractFiles = files.filter(path => discoverable(path) && contractFile.test(path) && inside(path, contractDirectories));
+    const clientFiles = files.filter(path => discoverable(path) && codeFile.test(path) && inside(path, clientDirectories));
+    if (contractFiles.length > 1000 || clientFiles.length > 10000) throw new Error('Too many files in client discovery; narrow the configured directories');
+    for (const path of contractFiles) {
+      const text = await inspect(path);
+      scope.inspectedContracts++;
+      if (!text?.includes('x-arch-clients')) continue;
+      const definition = parseContract(text, path);
+      if (!record(definition) || !Object.hasOwn(definition, 'x-arch-clients')) continue;
+      const clients = definition['x-arch-clients'];
+      if (!Array.isArray(clients) || !clients.length || clients.length > 1000 || clients.some(client => typeof client !== 'string' || !discoverable(client) || !codeFile.test(client))) throw new Error(`Invalid x-arch-clients: ${path}`);
+      for (const client of new Set(clients as string[])) declaredContracts.set(client, [...(declaredContracts.get(client) ?? []), path]);
+    }
+    for (const path of clientFiles) {
+      const text = await inspect(path);
+      scope.inspectedClients++;
+      if (!text || !/@archEndpoint\b|\b__request\b/.test(text)) continue;
+      const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+      for (const format of formatNames) {
+        const methods = endpoints(file, format);
+        if (!methods.length || registered.some(source => !source.discovered && source.module === path && source.format === format)) continue;
+        const contracts = declaredContracts.get(path) ?? [];
+        if (!contracts.length) entries.push({ key: `${path}:${format}`, status: 'unsupported', evidence: { file: path, line: methods[0].line, contract: '', pointer: '', sha256: hash(text) }, question: `Which local contract owns ${methods[0].verb} ${methods[0].path}? No exact source provenance was found.` });
+        for (const contract of contracts) detected.push({ module: path, contract, format, discovered: true });
+      }
+    }
+  }
+  const candidates = new Map<string, PlanEntry[]>();
+  const explicit = registered.filter(source => !source.discovered);
+  const modules = new Set([...registered, ...detected].map(source => source.module));
+  for (const source of [...explicit, ...detected]) {
+    const [code, contractText] = await Promise.all([inspect(source.module), inspect(source.contract)]);
     if (code === undefined || contractText === undefined) {
       entries.push({ key: `${source.module}:${source.contract}`, status: 'unsupported', question: 'Where are the configured client and its local contract at this revision?' });
       continue;
     }
-    inputDigests[source.module] = hash(code);
-    inputDigests[source.contract] = hash(contractText);
-    const yaml = parseDocument(contractText, { uniqueKeys: true, schema: 'core' });
-    if (yaml.errors.length || yaml.warnings.length) throw new Error(`Invalid OpenAPI client evidence: ${source.contract}`);
-    const contract: unknown = yaml.toJS({ maxAliasCount: 0 });
+    const contract = parseContract(contractText, source.contract);
     if (!record(contract) || typeof contract.openapi !== 'string' || !/^3\.[01]\./.test(contract.openapi) || !record(contract.paths) || typeof contract['x-arch-ref'] !== 'string' || !/^api:[a-z0-9._-]+\/[a-z0-9._-]+$/.test(contract['x-arch-ref'])) throw new Error(`OpenAPI client evidence requires paths and x-arch-ref: ${source.contract}`);
     const file = ts.createSourceFile(source.module, code, ts.ScriptTarget.Latest, true);
     const methods = endpoints(file, source.format);
@@ -100,8 +162,11 @@ export async function planBindings(read: (path: string) => Promise<string | unde
       const content = record(response) && record(response.content) ? response.content['application/json'] : undefined;
       const schema = record(content) ? content.schema : undefined;
       const responseType = record(schema) && typeof schema.$ref === 'string' ? /^#\/components\/schemas\/([\w.-]{1,160})$/.exec(schema.$ref)?.[1] : undefined;
+      const schemas = record(contract.components) && record(contract.components.schemas) ? contract.components.schemas : {};
+      if (record(schema)) responseSchemas.set(key, { root: schema, schemas });
       const binding: Binding = { module: source.module, export: method.export, member: method.member, type: 'calls', ref: contract['x-arch-ref'], operation: operation.operationId,
-        ...(responseType && record(contract.components) && record(contract.components.schemas) && Object.hasOwn(contract.components.schemas, responseType) ? { responseType } : {}) };
+        ...(responseType && Object.hasOwn(schemas, responseType) ? { responseType } : {}),
+        ...(source.discovered ? { origin: { contract: source.contract, pointer: evidence.pointer, operationSha256: hash(JSON.stringify([contract['x-arch-ref'], operation, responseType && schemas[responseType]])) } } : {}) };
       const choices = candidates.get(key) ?? [];
       choices.push({ key, status: 'new', binding, evidence });
       candidates.set(key, choices);
@@ -119,13 +184,45 @@ export async function planBindings(read: (path: string) => Promise<string | unde
     if (!old) {
       entries.push(choice);
       proposed.push(choice.binding!);
-    } else if (old.ref !== choice.binding!.ref || old.operation !== choice.binding!.operation || old.type !== choice.binding!.type || (old.responseType && choice.binding!.responseType && old.responseType !== choice.binding!.responseType)) {
+    } else if (old.ref !== choice.binding!.ref || old.operation !== choice.binding!.operation || old.type !== choice.binding!.type || (old.responseType && choice.binding!.responseType && old.responseType !== choice.binding!.responseType) || (old.origin && JSON.stringify(old.origin) !== JSON.stringify(choice.binding!.origin))) {
       entries.push({ ...choice, status: 'changed', question: 'Confirm the contract change and update the versioned binding; the existing entry was preserved.' });
     } else entries.push({ ...choice, status: 'unchanged' });
   }
-  for (const [key, old] of existing) if (modules.has(old.module) && !candidates.has(key)) entries.push({ key, binding: old, status: 'orphaned', question: 'Is it safe to remove this prior binding? Review remaining consumers first.' });
+  for (const [key, old] of existing) if ((old.origin || modules.has(old.module)) && !candidates.has(key)) entries.push({ key, binding: old, status: 'orphaned', question: 'Is it safe to remove this prior binding? Review remaining consumers and contract provenance first.' });
+  const nextSources = [...registered];
+  for (const source of detected) if (!nextSources.some(entry => entry.module === source.module && entry.contract === source.contract && entry.format === source.format) &&
+    entries.some(entry => entry.status === 'new' && entry.binding?.module === source.module && entry.evidence?.contract === source.contract)) nextSources.push(source);
   entries.sort((left, right) => left.key.localeCompare(right.key, 'en') || (left.evidence?.contract ?? '').localeCompare(right.evidence?.contract ?? '', 'en'));
-  return { entries, proposed: { version: '1' as const, bindings: proposed, ...(managed.size ? { managed: [...managed] } : {}) }, inputDigests, configured: true };
+  return { entries, proposed: { version: '1' as const, bindings: proposed, ...(managed.size ? { managed: [...managed] } : {}) },
+    registryWrite: nextSources.length > registered.length ? { path: discoveryPath, before: registry, after: `${JSON.stringify({ ...settings, sources: nextSources }, null, 2)}\n` } : undefined,
+    inputDigests, configured: registry !== undefined, authorized: settings.managed as string[], scope, responseSchemas };
+}
+
+export function contradictsResponse(schema: { root: unknown; schemas: Record<string, unknown> }, path: string) {
+  let node = schema.root;
+  const resolveLocal = (value: unknown) => {
+    for (let depth = 0; depth < 16 && record(value) && typeof value.$ref === 'string'; depth++) {
+      const name = /^#\/components\/schemas\/([\w.-]+)$/.exec(value.$ref)?.[1];
+      if (!name || !Object.hasOwn(schema.schemas, name)) return undefined;
+      value = schema.schemas[name];
+    }
+    return value;
+  };
+  for (const segment of path.split('.')) {
+    node = resolveLocal(node);
+    if (!record(node) || node.allOf || node.anyOf || node.oneOf || node.$ref) return false;
+    const array = segment.endsWith('[]');
+    const field = array ? segment.slice(0, -2) : segment;
+    if (!record(node.properties) || !Object.hasOwn(node.properties, field)) {
+      return node.additionalProperties === false || (typeof node.type === 'string' && node.type !== 'object');
+    }
+    node = resolveLocal(node.properties[field]);
+    if (array && record(node)) {
+      if (typeof node.type === 'string' && node.type !== 'array') return true;
+      node = node.items;
+    }
+  }
+  return false;
 }
 
 function parseJson(text: string): unknown {

@@ -11,7 +11,7 @@ import { readArtifactFile, canonicalLines } from './files.ts';
 import type { RepoConfig } from './catalog.ts';
 import { parseConfigYaml, encodeCatalogYaml } from './yaml.ts';
 import { extractCatalog } from './extract.ts';
-import { bindingKey, planBindings, type Binding, type Mapping } from './bindings.ts';
+import { bindingKey, contradictsResponse, planBindings, type Binding, type Mapping } from './bindings.ts';
 import { scriptPattern as script, sourceSupport } from './source-support.ts';
 
 const execute = promisify(execFile);
@@ -26,6 +26,7 @@ const object = (properties: Record<string, object>, required: string[]) => ({ ty
 const label = { type: 'string', minLength: 1, maxLength: 200 };
 const validate = new Ajv().compile<Mapping>(object({ version: { const: '1' }, managed: { type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string', pattern: '^component:[a-z0-9._-]+/[a-z0-9._-]+$' } }, bindings: { type: 'array', maxItems: 1000, items: object({
   module: label, export: label, member: label, ref: label, type: { enum: ['calls', 'reads', 'writes'] }, operation: label, responseType: label, selectArgument: { type: 'integer', minimum: 0, maximum: 10 },
+  origin: object({ contract: label, pointer: { type: 'string', pattern: '^/paths/', maxLength: 4096 }, operationSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' } }, ['contract', 'pointer', 'operationSha256']),
 }, ['module', 'export', 'member', 'ref', 'type']) } }, ['version', 'bindings']));
 
 export const checksum = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
@@ -51,13 +52,14 @@ async function mapping(read: (path: string) => Promise<string | undefined>, file
     const key = JSON.stringify([entry.module, entry.export, entry.member]);
     const kind = entry.type === 'calls' ? 'api' : 'resource';
     if (!safePath(entry.module) || !script.test(entry.module) || skipped.test(entry.module) || keys.has(key) || !new RegExp(`^${kind}:[a-z0-9._-]+/[a-z0-9._-]+$`).test(entry.ref) ||
-      (entry.type === 'calls' ? !entry.operation || /\s/.test(entry.operation) : entry.operation || entry.responseType || entry.selectArgument !== undefined)) throw new Error('Invalid or duplicate audit binding');
+      (entry.origin && (!safePath(entry.origin.contract) || skipped.test(entry.origin.contract))) ||
+      (entry.type === 'calls' ? !entry.operation || /\s/.test(entry.operation) : entry.operation || entry.responseType || entry.selectArgument !== undefined || entry.origin)) throw new Error('Invalid or duplicate audit binding');
     keys.add(key);
   }
   return value;
 }
 
-function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.TypeChecker, source: ts.SourceFile) {
+function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.TypeChecker, source: ts.SourceFile, candidates: (name: string, importer: string) => string[]) {
   const declared = extractFile(input, config).filter(entity => entity.kind === 'Component');
   const facts: Fact[] = [];
   const findings: Finding[] = [];
@@ -71,6 +73,7 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
     const following = source.statements.slice(first);
     const statement = following.find(candidate => !ts.isImportDeclaration(candidate));
     if (!statement || (ts.isImportDeclaration(following[0]) && (first !== 0 || declared.length !== 1))) continue;
+    if (ts.isVariableStatement(statement) && (statement.declarationList.declarations.length !== 1 || !ts.isIdentifier(statement.declarationList.declarations[0].name))) continue;
     const contents = source.text.slice(following[0].getFullStart(), statement.getStart(source));
     if (contents.match(/@arch component\s/g)?.length !== 1) continue;
     if (!owners.has(statement)) owners.set(statement, entity);
@@ -96,8 +99,10 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
     return defaultImport?.name ? imported(defaultImport.parent, 'default') : [];
   };
   const imported = (importNode: ts.Node, exported?: string) => {
-    if (!ts.isImportDeclaration(importNode) || !ts.isStringLiteral(importNode.moduleSpecifier) || !importNode.moduleSpecifier.text.startsWith('.')) return [];
-    const target = checker.getSymbolAtLocation(importNode.moduleSpecifier);
+    if (!ts.isImportDeclaration(importNode) || !ts.isStringLiteral(importNode.moduleSpecifier)) return [];
+    return moduleBindings(checker.getSymbolAtLocation(importNode.moduleSpecifier), exported);
+  };
+  const moduleBindings = (target: ts.Symbol | undefined, exported?: string) => {
     if (!target) return [];
     const module = target.declarations?.[0]?.getSourceFile().fileName;
     const exports = checker.getExportsOfModule(target).filter(entry => !exported || entry.name === exported);
@@ -107,6 +112,24 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
       const original = checker.getAliasedSymbol(symbol);
       return entry.module === original.valueDeclaration?.getSourceFile().fileName && entry.export === original.name;
     }));
+  };
+  const knownModule = (argument: ts.Expression, seen = new Set<ts.Node>()): boolean => {
+    if (ts.isStringLiteralLike(argument)) {
+      const paths = candidates(argument.text, input.path);
+      return moduleBindings(checker.getSymbolAtLocation(argument)).length > 0 || map.bindings.some(entry => paths.includes(entry.module));
+    }
+    if (ts.isTemplateExpression(argument) && argument.head.text.startsWith('.') && argument.head.text.endsWith('/')) {
+      const prefix = posix.normalize(posix.join(posix.dirname(input.path), argument.head.text));
+      return prefix !== './' && map.bindings.some(entry => entry.module.startsWith(prefix));
+    }
+    if (ts.isIdentifier(argument) && !seen.has(argument)) {
+      const declaration = checker.getSymbolAtLocation(argument)?.valueDeclaration;
+      if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer && (declaration.parent.flags & ts.NodeFlags.Const)) {
+        seen.add(argument);
+        return knownModule(declaration.initializer, seen);
+      }
+    }
+    return false;
   };
   const destructure = (name: ts.BindingName, fact: Fact, prefix = '') => {
     if (!ts.isObjectBindingPattern(name)) { fact.incomplete = true; return; }
@@ -118,17 +141,44 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
       else destructure(entry.name, fact, `${path}.`);
     }
   };
+  const outer = (node: ts.Node) => {
+    while (node.parent && (ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) || ts.isAwaitExpression(node.parent))) node = node.parent;
+    return node;
+  };
+  const inspectResult = (node: ts.Node, fact: Fact) => {
+    const value = outer(node);
+    const parent = value.parent;
+    if (ts.isVariableDeclaration(parent) && parent.initializer === value) {
+      if (ts.isObjectBindingPattern(parent.name)) destructure(parent.name, fact);
+      else if (ts.isIdentifier(parent.name) && (parent.parent.flags & ts.NodeFlags.Const)) {
+        const symbol = checker.getSymbolAtLocation(parent.name);
+        if (symbol) outputs.set(symbol, fact); else fact.incomplete = true;
+      } else fact.incomplete = true;
+    } else if (ts.isPropertyAccessExpression(parent) && parent.expression === value) recordRead(parent, fact);
+    else if (!ts.isExpressionStatement(parent)) fact.incomplete = true;
+  };
   const recordRead = (first: ts.PropertyAccessExpression, fact: Fact) => {
     const parts: string[] = [];
     let current = first;
     for (;;) {
-      const parent = current.parent;
-      if (ts.isCallExpression(parent) && parent.expression === current) {
-        const receiver = checker.getTypeAtLocation(current.expression);
+      const value = outer(current);
+      const parent = value.parent;
+      const receiver = checker.getTypeAtLocation(current.expression).getNonNullableType();
+      const variants = receiver.isUnion() ? receiver.types : [receiver];
+      const strings = variants.every(type => Boolean(type.flags & ts.TypeFlags.StringLike));
+      const arrays = variants.every(type => checker.isArrayType(type) || checker.isTupleType(type));
+      if (parts.length && current.name.text === 'length' && (strings || arrays)) {
+        fact.used.add(parts.join('.'));
+        return;
+      }
+      if (variants.some(type => (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) || !checker.getPropertyOfType(type, current.name.text))) {
+        fact.incomplete = true;
+        return;
+      }
+      if (ts.isCallExpression(parent) && parent.expression === value) {
         const method = current.name.text;
-        if (parts.length && ['trim', 'toUpperCase', 'toLowerCase', 'trimStart', 'trimEnd'].includes(method) &&
-            Boolean(receiver.getNonNullableType().flags & ts.TypeFlags.StringLike)) fact.used.add(parts.join('.'));
-        else if (parts.length && method === 'map' && checker.isArrayType(receiver.getNonNullableType()) && parent.arguments.length === 1) {
+        if (parts.length && ['trim', 'toUpperCase', 'toLowerCase', 'trimStart', 'trimEnd'].includes(method) && strings) fact.used.add(parts.join('.'));
+        else if (parts.length && method === 'map' && arrays && parent.arguments.length === 1) {
           const callback = parent.arguments[0];
           if (ts.isArrowFunction(callback) && callback.parameters.length === 1 && ts.isIdentifier(callback.parameters[0].name)) {
             const fields: string[] = [];
@@ -144,19 +194,19 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
         return;
       }
       parts.push(current.name.text);
-      if (ts.isPropertyAccessExpression(parent) && parent.expression === current) { current = parent; continue; }
-      if (ts.isElementAccessExpression(parent) && parent.expression === current) fact.incomplete = true;
+      if (ts.isPropertyAccessExpression(parent) && parent.expression === value) { current = parent; continue; }
+      if (ts.isElementAccessExpression(parent) && parent.expression === value) fact.incomplete = true;
       else fact.used.add(parts.join('.'));
       return;
     }
   };
   const inspect = (node: ts.Node) => {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text.startsWith('.') && !checker.getSymbolAtLocation(node.moduleSpecifier)) {
-      const path = posix.normalize(posix.join(posix.dirname(input.path), node.moduleSpecifier.text));
-      if (map.bindings.some(entry => [entry.module, entry.module.replace(script, ''), entry.module.replace(script, '.js')].includes(path))) report(node, 'Mapped import is absent or ambiguous within the analyzed source slice.');
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && !checker.getSymbolAtLocation(node.moduleSpecifier)) {
+      if (knownModule(node.moduleSpecifier)) report(node, 'Mapped import is absent or ambiguous within the analyzed source slice.');
     }
     if (ts.isCallExpression(node)) {
       const target = node.expression;
+      if (target.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && knownModule(node.arguments[0])) report(node, 'Dynamic import reaches a known client boundary; verify the consumer and fields before writing.');
       if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
         const options = bindings(target.expression);
         const member = ts.isPropertyAccessExpression(target) ? target.name.text : ts.isStringLiteral(target.argumentExpression) ? target.argumentExpression.text : undefined;
@@ -169,34 +219,18 @@ function scan(input: SourceInput, config: RepoConfig, map: Mapping, checker: ts.
           const selected = selection && ts.isArrayLiteralExpression(selection) && strings?.length === selection.elements.length ? strings.map(item => item.text) : undefined;
           const fact: Fact = { ref: identity(entity), target: binding.ref, type: binding.type, operation: binding.operation, responseType: binding.responseType, path: input.path, line: line(node), used: new Set(), selected, incomplete: Boolean(binding.selectArgument !== undefined && !selected), binding: bindingKey(binding) };
           facts.push(fact);
-          if (binding.type === 'calls') {
-            let value: ts.Node = node;
-            while (ts.isAwaitExpression(value.parent) || ts.isParenthesizedExpression(value.parent)) value = value.parent;
-            const parent = value.parent;
-            if (ts.isVariableDeclaration(parent) && parent.initializer === value) {
-              if (ts.isIdentifier(parent.name)) {
-                const symbol = checker.getSymbolAtLocation(parent.name);
-                if (symbol) outputs.set(symbol, fact); else fact.incomplete = true;
-              } else destructure(parent.name, fact);
-            } else if (ts.isPropertyAccessExpression(parent) && parent.expression === value) recordRead(parent, fact);
-            else if (!ts.isExpressionStatement(parent)) fact.incomplete = true;
-          }
+          if (binding.type === 'calls') inspectResult(node, fact);
         } else if (!options.length && ts.isPropertyAccessExpression(target) && target.name.text === 'fetch') report(node, 'Endpoint is not bound to a known local contract.');
       } else if (ts.isIdentifier(target) && target.text === 'fetch') report(node, 'Endpoint is not bound to a known local contract.');
-      else if (ts.isIdentifier(target) && target.text === 'require' && node.arguments.length === 1 && ts.isStringLiteral(node.arguments[0])) {
-        const module = posix.normalize(posix.join(posix.dirname(input.path), node.arguments[0].text));
-        if (map.bindings.some(entry => entry.module === module || entry.module.replace(script, '') === module)) report(node, 'CommonJS import of a mapped client is not analyzed.');
+      else if (ts.isIdentifier(target) && target.text === 'require' && !checker.getSymbolAtLocation(target)?.valueDeclaration && node.arguments.length === 1 && knownModule(node.arguments[0])) {
+        report(node, 'CommonJS import of a mapped client is not analyzed.');
       }
     }
     if (ts.isIdentifier(node)) {
       const symbol = checker.getSymbolAtLocation(node);
       const fact = symbol && outputs.get(symbol);
       const parent = node.parent;
-      if (fact && !(ts.isVariableDeclaration(parent) && parent.name === node)) {
-        if (ts.isPropertyAccessExpression(parent) && parent.expression === node) recordRead(parent, fact);
-        else if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isObjectBindingPattern(parent.name)) destructure(parent.name, fact);
-        else fact.incomplete = true;
-      }
+      if (fact && !(ts.isVariableDeclaration(parent) && parent.name === node)) inspectResult(node, fact);
     }
     if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
       const parent = node.parent;
@@ -282,10 +316,12 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
   const mapBefore = await afterRead(mapPath);
   const headHasMap = mapBefore !== undefined;
   const storedMap = headHasMap ? await mapping(afterRead, mapPath) : { version: '1' as const, bindings: [] };
-  const bindingPlan = await planBindings(afterRead, storedMap);
+  const matches = (path: string, settings: RepoConfig) => !skipped.test(path) && safePath(path) && settings.include.some(pattern => posix.matchesGlob(path, pattern)) && !(settings.exclude ?? []).some(pattern => posix.matchesGlob(path, pattern));
+  const discoveryFiles = (files: Iterable<string>, settings?: RepoConfig) => settings ? [...files].filter(path => !script.test(path) || matches(path, settings)).sort() : [];
+  const bindingPlan = await planBindings(afterRead, storedMap, discoveryFiles(afterFiles, config));
   const map = bindingPlan.proposed;
   const oldMap = beforeFiles.includes(mapPath) ? await mapping(beforeRead, mapPath) : { version: '1' as const, bindings: [] };
-  const matches = (path: string, settings: RepoConfig) => !skipped.test(path) && safePath(path) && settings.include.some(pattern => posix.matchesGlob(path, pattern)) && !(settings.exclude ?? []).some(pattern => posix.matchesGlob(path, pattern));
+  const oldPlan = await planBindings(beforeRead, oldMap, discoveryFiles(beforeFiles, previousConfig));
   const load = async (files: Iterable<string>, read: typeof afterRead, bindings: Mapping, settings: RepoConfig | undefined) => {
     const selected = settings ? [...files].filter(path => matches(path, settings) && script.test(path)).sort() : [];
     if (selected.length > 10000) throw new Error('Audit source scan exceeds 10000 files');
@@ -298,6 +334,19 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
       if (bytes > 32 * 1024 * 1024) throw new Error('Audit source slice exceeds 32 MiB; narrow the configured application scope');
       loaded.set(path, text);
     }
+    const tsconfig = settings && await read('tsconfig.json');
+    const parsed: unknown = tsconfig ? ts.parseConfigFileTextToJson('tsconfig.json', tsconfig).config?.compilerOptions?.paths : undefined;
+    const aliases = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.entries(parsed).filter(([, values]) => Array.isArray(values) && values.every(value => typeof value === 'string')) as [string, string[]][] : [];
+    const extensions = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts', '.mjs', '.cjs'];
+    const candidates = (name: string, importer: string) => {
+      const paths = name.startsWith('.') ? [posix.join(posix.dirname(importer), name)] : aliases.flatMap(([pattern, targets]) => {
+        const [prefix, suffix, extra] = pattern.split('*');
+        if (extra !== undefined || (suffix === undefined ? name !== prefix : !name.startsWith(prefix) || !name.endsWith(suffix))) return [];
+        const wildcard = suffix === undefined ? '' : name.slice(prefix.length, name.length - suffix.length);
+        return targets.map(target => target.replace('*', wildcard));
+      });
+      return [...new Set(paths.map(path => posix.normalize(path)).filter(path => safePath(path) && !skipped.test(path)).flatMap(path => [path, ...extensions.flatMap(extension => [path.replace(/\.[cm]?js$/, '') + extension, `${path}/index${extension}`])]))];
+    };
     const compiler: ts.CompilerOptions = { noEmit: true, strictNullChecks: true, target: ts.ScriptTarget.ES2022, types: [], allowJs: true, jsx: ts.JsxEmit.Preserve };
     const host = ts.createCompilerHost(compiler);
     const library = dirname(ts.getDefaultLibFilePath(compiler));
@@ -309,11 +358,8 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
     host.fileExists = path => readCompilerFile(path) !== undefined;
     host.readFile = readCompilerFile;
     host.resolveModuleNames = (names, containingFile) => names.map(name => {
-      if (!name.startsWith('.')) return undefined;
       const importer = (isAbsolute(containingFile) ? relative(host.getCurrentDirectory(), containingFile) : containingFile).replaceAll('\\', '/');
-      const candidate = posix.normalize(posix.join(posix.dirname(importer), name));
-      const paths = [candidate, ...['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts'].map(extension => candidate.replace(/\.js$/, '') + extension)];
-      const resolved = [...new Set(paths.filter(path => loaded.has(path)))];
+      const resolved = candidates(name, importer).filter(path => loaded.has(path));
       return resolved.length === 1 ? { resolvedFileName: resolved[0] } : undefined;
     });
     const program = ts.createProgram([...loaded.keys()], compiler, host);
@@ -334,10 +380,10 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
       invalid.push(binding);
       return false;
     }) : [];
-    const groups = settings ? program.getSourceFiles().filter(source => loaded.has(source.fileName)).map(source => scan({ path: source.fileName, text: source.text }, settings, { ...bindings, bindings: valid }, checker, source)) : [];
+    const groups = settings ? program.getSourceFiles().filter(source => loaded.has(source.fileName)).map(source => scan({ path: source.fileName, text: source.text }, settings, { ...bindings, bindings: valid }, checker, source, candidates)) : [];
     return { groups, loaded, invalid };
   };
-  const before = await load(beforeFiles, beforeRead, oldMap, previousConfig);
+  const before = await load(beforeFiles, beforeRead, oldPlan.proposed, previousConfig);
   const after = await load(afterFiles, afterRead, map, config);
   const declarations = new Map(after.groups.flatMap(group => group.declared).map(entity => [identity(entity), entity]));
   const aggregate = (entries: Fact[]) => {
@@ -352,12 +398,21 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
   };
   const previous = aggregate(before.groups.flatMap(group => group.facts));
   const current = aggregate(after.groups.flatMap(group => group.facts));
-  const findings = after.groups.flatMap(group => group.findings).filter(entry => changed.has(entry.path) || changed.has(mapPath));
+  const priorGaps = new Set(before.groups.flatMap(group => group.findings).map(entry => JSON.stringify(entry)));
+  const findings = after.groups.flatMap(group => group.findings).filter(entry => changed.has(entry.path) || changed.has(mapPath) || !priorGaps.has(JSON.stringify(entry)));
+  const coverageKey = (entry: typeof oldPlan.entries[number]) => JSON.stringify([entry.key, entry.evidence?.contract, entry.evidence?.pointer, entry.binding?.ref, entry.binding?.operation]);
+  const currentCoverage = new Set(bindingPlan.entries.filter(entry => entry.status === 'new' || entry.status === 'unchanged').map(coverageKey));
+  if (oldPlan.configured && !bindingPlan.configured) findings.push({ status: 'needs-review', kind: 'discovery-registry-removed', path: 'arch.client-sources.json', reason: 'The current revision removed the versioned client registry and its decisions.', action: 'Confirm the removal before relying on default discovery.' });
+  for (const entry of oldPlan.entries) if ((entry.status === 'new' || entry.status === 'unchanged') && entry.binding && !currentCoverage.has(coverageKey(entry))) {
+    findings.push({ status: 'needs-review', kind: 'discovery-coverage-lost', path: entry.binding.module, line: entry.evidence?.line, target: entry.binding.ref, operation: entry.binding.operation,
+      reason: 'Previously verified client evidence disappeared or changed in this revision.', action: 'Confirm the removal or restore the exact client-to-contract evidence.' });
+  }
+  for (const ref of oldPlan.authorized) if (!bindingPlan.authorized.includes(ref)) findings.push({ status: 'needs-review', kind: 'discovery-authorization-lost', path: 'arch.client-sources.json', ref, reason: 'The current registry no longer authorizes writes for this component.', action: 'Confirm the intended withdrawal of write authorization.' });
   for (const [side, invalid] of [['base', before.invalid], ['current', after.invalid]] as const) for (const binding of invalid) {
     findings.push({ status: 'needs-review', kind: 'unverified-binding', path: binding.module, target: binding.ref, operation: binding.operation,
       reason: `The ${side} source slice has no verifiable local export/member for ${binding.export}.${binding.member}.`, action: 'Confirm the module, export and source scope; preserve the binding until reviewed.' });
   }
-  if (!headHasMap && !bindingPlan.configured) findings.push({ status: 'needs-review', kind: 'bindings-absent', path: mapPath, reason: 'No bindings in this input; mapped call coverage is unavailable.', action: 'Review and establish bindings.' });
+  if (!headHasMap && !bindingPlan.configured && !bindingPlan.entries.length) findings.push({ status: 'needs-review', kind: 'bindings-absent', path: mapPath, reason: 'No stored bindings or verified client candidates in this input; absence of calls is not established.', action: 'Review and establish bindings.' });
   let newBindings = 0;
   let managedDiscovery = true;
   const facts = after.groups.flatMap(group => group.facts);
@@ -376,9 +431,21 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
       line: first?.line ?? entry.evidence?.line, target: entry.binding?.ref, operation: entry.binding?.operation,
       reason: entry.question ?? (eligible ? 'An evidenced managed client method is missing from bindings.' : 'The discovered method has no proven managed consumer.'), action: 'Review the bindings plan.' });
   }
-  const bindingWrite = newBindings && managedDiscovery ? { path: mapPath, before: mapBefore, after: `${JSON.stringify(map, null, 2)}\n` } : undefined;
+  const bindingWrite = newBindings && managedDiscovery ? { path: mapPath, before: mapBefore, after: `${JSON.stringify({ ...storedMap, bindings: map.bindings }, null, 2)}\n` } : undefined;
+  const registryWrite = bindingWrite && bindingPlan.registryWrite;
   const edits: Edit[] = [];
   const add = (fact: Fact, status: Finding['status'], kind: string, reason: string, field?: string) => findings.push({ status, kind, ref: fact.ref, target: fact.target, operation: fact.operation, ...(field ? { direction: 'response', field } : {}), path: fact.path, line: fact.line, reason, action: status === 'matched' ? 'No change' : 'Verify this declaration against the local call site' });
+  for (const fact of facts) {
+    const schema = bindingPlan.responseSchemas.get(fact.binding);
+    const declared = declarations.get(fact.ref)?.spec.architecture.interactions?.find(edge => edge.target === fact.target && edge.type === fact.type)?.operations?.find(operation => operation.name === fact.operation)?.response?.schemaFields;
+    for (const field of new Set([...fact.used, ...(fact.selected ?? [])])) {
+      if ((schema && contradictsResponse(schema, field)) || (declared?.length && !declared.some(path => path === field || path.startsWith(`${field}.`) || path.startsWith(`${field}[].`)))) {
+        const aggregateFact = current.get(factKey(fact));
+        if (aggregateFact) aggregateFact.incomplete = true;
+        add(fact, 'needs-review', 'response-contract-disagreement', 'The observed field conflicts with the available response contract.', field);
+      }
+    }
+  }
   for (const path of changed) if (matches(path, config) && !script.test(path)) findings.push({ status: 'unsupported', kind: 'language', path, reason: sourceSupport(path).reason ?? 'No source adapter', action: 'Review the native configuration or sidecar' });
   const retainedBindings = new Set(storedMap.bindings.map(entry => JSON.stringify(entry)));
   for (const binding of oldMap.bindings) if (!retainedBindings.has(JSON.stringify(binding))) findings.push({ status: 'needs-review', kind: 'binding-coverage-lost', path: mapPath, target: binding.ref, operation: binding.operation, reason: 'A previously checked binding was removed or changed.', action: 'Confirm the change and recheck consumers.' });
@@ -484,6 +551,6 @@ export async function audit(root: string, _config: RepoConfig | undefined, optio
     else if (!entity) add(fact, 'needs-review', 'module-removed', 'Previously mapped business module is no longer declared. Check incoming references.');
   }
   findings.sort((left, right) => left.path.localeCompare(right.path, 'en') || (left.line ?? 0) - (right.line ?? 0) || JSON.stringify(left).localeCompare(JSON.stringify(right), 'en'));
-  return { report: { version: '1', base, head, worktree: Boolean(options.worktree), coverage: { files: after.loaded.size, changed: changed.size, bindings: storedMap.bindings.length, config: configPath, baseConfigPresent: Boolean(previousConfig), headBindingsPresent: headHasMap }, findings, bindings: bindingPlan.entries }, edits, bindingWrite,
+  return { report: { version: '1', base, head, worktree: Boolean(options.worktree), coverage: { files: after.loaded.size, changed: changed.size, bindings: storedMap.bindings.length, config: configPath, baseConfigPresent: Boolean(previousConfig), headBindingsPresent: headHasMap, discovery: bindingPlan.scope }, findings, bindings: bindingPlan.entries }, edits, bindingWrite, registryWrite,
     config, inputs: observed, sources: after.loaded };
 }

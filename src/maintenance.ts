@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { RepoConfig } from './catalog.ts';
 import { audit, checksum, git, revision } from './audit.ts';
 import { extractCatalog, extractRepository } from './extract.ts';
@@ -5,7 +9,28 @@ import { canonicalLines } from './files.ts';
 import { encodeCatalogYaml, GENERATED_MARKER } from './yaml.ts';
 import { inspect, transact, type Write } from './maintenance-transaction.ts';
 
-type Options = { base: string; bindings?: string; expected?: string; apply?: boolean; plan?: string };
+type Options = { base: string; bindings?: string; expected?: string; apply?: boolean; plan?: string; patch?: boolean };
+
+async function previewPatch(writes: Write[]) {
+  if (!writes.length) return '';
+  const directory = await mkdtemp(join(tmpdir(), 'arch-patch-'));
+  try {
+    for (const side of ['before', 'after'] as const) {
+      await mkdir(join(directory, side), { mode: 0o700 });
+      for (const write of writes) {
+        const text = write[side];
+        if (text === undefined) continue;
+        const path = join(directory, side, write.path);
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        await writeFile(path, text, { flag: 'wx', mode: 0o600 | (write.mode & 0o100) });
+      }
+    }
+    const result = spawnSync('git', ['--no-optional-locks', 'diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-renames', '--color=never', '--text', '--', 'before', 'after'],
+      { cwd: directory, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 20000 });
+    if (result.error || result.status !== 1) throw new Error('Could not render the maintenance patch');
+    return result.stdout;
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
 
 export async function maintain(root: string, config: RepoConfig, configPath: string, options: Options) {
   const parameters = { ...options, worktree: true, config: configPath };
@@ -33,10 +58,10 @@ export async function maintain(root: string, config: RepoConfig, configPath: str
     sources.set(path, after);
     if (after !== before) writes.push({ path, before, after, mode });
   }
-  if (plan.bindingWrite) {
-    const { path, before, after } = plan.bindingWrite;
+  for (const change of [plan.registryWrite, plan.bindingWrite]) if (change) {
+    const { path, before, after } = change;
     const { text, mode } = await inspect(root, path);
-    if (text !== before) throw new Error(`Bindings changed while planning: ${path}`);
+    if (text !== before) throw new Error(`Client evidence changed while planning: ${path}`);
     writes.push({ path, before, after: before?.includes('\r\n') ? after.replaceAll('\n', '\r\n') : after, mode });
   }
   if (writes.length) {
@@ -53,7 +78,8 @@ export async function maintain(root: string, config: RepoConfig, configPath: str
   const outputs = writes.map(({ path, before, after, mode }) => ({ path, before: fingerprint(before), after: fingerprint(after), mode }));
   const planId = checksum(JSON.stringify([plan.report.base, plan.report.head, inputs, outputs]));
   const blocked = plan.report.findings.some(finding => finding.status === 'needs-review' || finding.status === 'unsupported');
-  const summary = { ...plan.report, planId, inputs, outputs, planned: plan.edits.map(({ path, line }) => ({ path, line })), blocked, applied: false };
+  const summary = { ...plan.report, planId, inputs, outputs, planned: plan.edits.map(({ path, line }) => ({ path, line })), blocked, applied: false,
+    ...(options.patch ? { patch: await previewPatch(writes) } : {}) };
   if (!options.apply) return summary;
   const expected = await revision(root, options.expected ?? '');
   if (expected !== plan.report.head) throw new Error('HEAD does not match --expected');

@@ -37,6 +37,18 @@ for (const [tags, expected] of [
   await assert.rejects(extract([header, ...tags.map(tag => `// @arch ${tag}`)].join('\n')), expected);
 });
 
+test('F6 locates invalid JSON inside a long multiline request on CRLF', async () => {
+  const fields = Array.from({ length: 60 }, (_, index) => `field${index}`);
+  const body = JSON.stringify({ type: 'Draft', selectedFields: fields }, null, 2).split('\n');
+  const header = ['/**', ' * @arch component client website -- Client', ' * @arch calls api', ' * @arch operation Get'];
+  const source = payload => [...header, ` * @arch request ${payload[0]}`, ...payload.slice(1).map(line => ` * ${line}`), ' * @arch end', ' */', 'export function show() {}'].join('\r\n');
+  const [entity] = await extract(source(body));
+  assert.deepEqual(entity.spec.architecture.interactions[0].operations[0].request.selectedFields, fields);
+  const index = body.findIndex(line => line.includes('field42'));
+  const bad = body.map((line, position) => position === index ? line.replace('"field42"', 'unexpected') : line);
+  await assert.rejects(extract(source(bad)), new RegExp(`client\\.tsx:${header.length + index + 1}: Invalid request JSON`));
+});
+
 test('native resource policy and config-owned API get actual locations without duplicate refs', async () => {
   const resource = { apiVersion: 'backstage.io/v1alpha1', kind: 'Resource', metadata: { name: 'selection', description: 'Selection state' }, spec: { owner: 'team', type: 'state', architecture: { external: true, storagePolicy: { access: [{ principal: 'group:sample/team', action: 'read', effect: 'allow', condition: 'Local session' }], retention: { mechanism: 'TTL', scope: 'selection', durationDays: 1 } } } } };
   const text = `${header}\n// @arch provides profile\nconst entry = 1;\n/**\n * @arch entity ${JSON.stringify(resource, null, 2).replaceAll('\n', '\n * ')}\n * @arch end\n */`;

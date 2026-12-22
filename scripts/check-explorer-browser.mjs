@@ -117,6 +117,14 @@ export async function frontendImports(page, url, commercePath) {
   await nav.getByRole('button', { name: 'backend' }).click();
   await page.locator('#inspector').getByText('<b>Literal fixture text</b>', { exact: true }).waitFor();
   assert.equal(await page.locator('#inspector b').count(), 0);
+  await page.evaluate(() => {
+    const query = new URLSearchParams(location.hash.slice(1));
+    query.set('scope', 'component:demo/place-order');
+    query.set('node', 'component:demo/place-order');
+    location.hash = query.toString();
+  });
+  await page.locator('#inspector').getByText('Some selections are unavailable. Open the matching manifest or return to Architecture.').waitFor();
+  assert.equal(await page.locator('#inspector').getByRole('button', { name: 'Analyze impact', exact: true }).count(), 0);
 }
 
 export async function researchRoute(page, url, staticUrl) {
@@ -261,10 +269,18 @@ async function graphRoute(page, url) {
 }
 
 export async function impactDepthRoute(page, url) {
+  const cedar = new URL(url);
+  cedar.hash = '';
+  if (new URLSearchParams(new URL(page.url()).hash.slice(1)).has('catalog')) {
+    await page.goto(cedar.href);
+    await page.locator('#scenario-nav').getByRole('button', { name: 'Create order', exact: true }).waitFor();
+  }
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const ref = 'component:demo/place-order';
-    await page.goto(`${url}#${new URLSearchParams({ scope: ref, node: ref })}`);
+    cedar.hash = new URLSearchParams({ scope: ref, node: ref }).toString();
+    await page.goto(cedar.href);
+    await page.locator('#inspector').getByRole('heading', { name: 'place-order', exact: true }).waitFor();
     await page.locator('#inspector').getByRole('button', { name: 'Analyze impact', exact: true }).click();
     const panel = page.locator('#analysis-panel');
     const depth = panel.getByRole('combobox', { name: 'Impact depth' });
@@ -371,6 +387,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await graphRoute(page, url);
       await frontendRoute(page, url);
       await frontendImports(page, url, process.env.COMMERCE_CATALOG);
+      if (process.env.EXPLORER_FIXTURES_URL) await impactDepthRoute(page, url);
       if (process.env.EXPLORER_RESEARCH) await researchRoute(page, url, url.includes('/explorer-') ? url : undefined);
       if (process.env.EXPLORER_FIXTURES_URL) await analyticsRoute(page, url, process.env.EXPLORER_FIXTURES_URL, process.env.COMMERCE_CATALOG);
       await context.close();

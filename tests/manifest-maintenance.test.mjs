@@ -26,7 +26,7 @@ async function fixture(context) {
   await mkdir(join(root, 'src'));
   await writeFile(join(root, 'arch.config.yaml'), JSON.stringify(config));
   await writeFile(join(root, 'arch.bindings.json'), JSON.stringify(bindings));
-  await writeFile(join(root, 'src/ports.ts'), 'const result = { name: "demo", tier: 1, nested: { Tier: 2 }, items: [{ id: "sample" }] }; export const profile = { get(_fields: string[]) { return result; }, search() { return result; } }; export const other = { get() { return result; } }; export const state = { read() { return 1; } };');
+  await writeFile(join(root, 'src/ports.ts'), 'const result = { name: "demo", tier: 1, nested: { Tier: 2 }, items: [{ id: "sample" }], metrics: { length: 1 } }; export const profile = { get(_fields: string[]) { return result; }, search() { return result; } }; export const other = { get() { return result; } }; export const state = { read() { return 1; } };');
   await writeFile(file, original);
   await git(root, ['init', '-q']);
   const cli = async (...args) => {
@@ -89,6 +89,42 @@ test('M-01 records a typed array element field and preserves the declared select
   assert.deepEqual(response.usedFields, ['items[].id']);
   assert.ok(response.selectedFields.includes('nested.Tier'));
   assert.deepEqual((await cli('maintain', ...flags)).report.outputs, []);
+});
+
+test('F1 preserves contract paths across transparent expressions and typed length access', async context => {
+  const { root, file, base, cli } = await fixture(context);
+  const text = original.replace('return response.name;', 'const alias = response; return response.name.length + (response.nested).Tier + response.nested!.Tier + alias.items.length + response.metrics.length;');
+  await writeFile(file, text);
+  const args = ['--base', base, '--worktree'];
+  const audited = await cli('audit', ...args, '--strict');
+  assert.equal(audited.code, 1, audited.error);
+  const fields = ['items', 'metrics.length', 'nested.Tier'];
+  assert.deepEqual(audited.report.findings.filter(entry => entry.kind === 'missing-used-field').map(entry => entry.field).sort(), fields);
+  const plan = await cli('maintain', ...args);
+  const applied = await cli('maintain', ...args, '--apply', '--expected', base, '--plan', plan.report.planId);
+  assert.equal(applied.code, 0, applied.error);
+  const [entity] = await parseCatalogYaml(await readFile(join(root, 'arch.catalog.yaml'), 'utf8'));
+  assert.deepEqual(entity.spec.architecture.interactions[0].operations[0].response.usedFields, ['items', 'metrics.length', 'name', 'nested.Tier']);
+  assert.equal((await cli('audit', ...args, '--strict')).code, 0);
+  assert.deepEqual((await cli('maintain', ...args)).report.outputs, []);
+});
+
+test('F2 refuses to assign an annotated multi-declarator statement to either sibling', async context => {
+  const { root, file, base, cli } = await fixture(context);
+  const args = ['--base', base, '--worktree'];
+  for (const declarations of ["show = () => client.get(['name','tier','nested.Tier']).name, helper = () => other.get().name", "helper = () => other.get().name, show = () => client.get(['name','tier','nested.Tier']).name"]) {
+    const text = original.replace(/export function show.*\n/, `export const ${declarations};\n`);
+    await writeFile(file, text);
+    const before = await readFile(join(root, 'arch.catalog.yaml'));
+    const audited = await cli('audit', ...args, '--strict');
+    assert.equal(audited.code, 1, audited.error);
+    assert.equal(audited.report.findings.filter(entry => /owns this call/.test(entry.reason) && !entry.ref).length, 2);
+    const plan = await cli('maintain', ...args);
+    assert.equal(plan.report.blocked, true);
+    assert.equal((await cli('maintain', ...args, '--apply', '--expected', base, '--plan', plan.report.planId)).code, 2);
+    assert.equal(await readFile(file, 'utf8'), text);
+    assert.deepEqual(await readFile(join(root, 'arch.catalog.yaml')), before);
+  }
 });
 
 test('committed and worktree audit expose removal, unsupported inputs and stale revisions', async context => {
@@ -210,6 +246,44 @@ test('M-03 compares a moved application and M-02 follows a local named re-export
   assert.equal(report.coverage.baseConfigPresent, true);
   assert.ok(report.findings.some(item => item.kind === 'removed-used-field' && item.field === 'name'));
   assert.ok(report.findings.some(item => item.field === 'tier' && item.target === 'api:audit/customer'));
+});
+
+test('F3 reports each known dynamic import form but does not classify an ordinary UI import', async context => {
+  const { root, file, base, cli } = await fixture(context);
+  await writeFile(join(root, 'src/widget.ts'), 'export const widget = 1;\n');
+  const text = original.replace('export function show', 'export async function show').replace('return response.name;', `
+  const module = await import('./ports.ts');
+  await import('./ports.ts').then(port => port.other.get());
+  const widget = await import('./widget.ts');
+  return response.name + (await import('./ports.ts')).other.get().name + module.other.get().name + widget.widget;`);
+  await writeFile(file, text);
+  const flags = ['--base', base, '--worktree'];
+  const report = await cli('audit', ...flags, '--strict');
+  assert.equal(report.code, 1, report.error);
+  const expectedLines = text.split('\n').flatMap((line, index) => line.includes("import('./ports.ts')") ? [index + 1] : []);
+  assert.deepEqual(report.report.findings.filter(entry => entry.kind === 'unmapped-code').map(entry => entry.line), expectedLines);
+  assert.deepEqual((await cli('maintain', ...flags)).report.outputs, []);
+});
+
+test('F4 reports a disappeared pre-binding candidate from the base Git tree', async context => {
+  const { root, file, cli, commit } = await fixture(context);
+  const registry = join(root, 'arch.client-sources.json');
+  const definition = join(root, 'candidate.json');
+  await writeFile(join(root, 'src/candidate.ts'), 'export const candidate = {\n/** @archEndpoint GET /entry */\nget() { return { name: "example" }; }\n};\n');
+  await writeFile(definition, JSON.stringify({ openapi: '3.0.3', 'x-arch-ref': 'api:audit/candidate', paths: { '/entry': { get: { operationId: 'Get' } } } }));
+  const registered = JSON.stringify({ version: '1', managed: [], sources: [{ module: 'src/candidate.ts', contract: 'candidate.json', format: 'adapter' }] });
+  await writeFile(registry, registered);
+  await writeFile(file, original.replace('export function show', 'import { candidate } from "./candidate.ts";\nexport function show').replace('return response.name;', 'return candidate.get().name + response.name;'));
+  const base = await commit('Recognizable candidate is not yet a binding');
+  await rm(registry);
+  const head = await commit('Remove discovery coverage');
+  const flags = ['audit', '--base', base, '--head', head, '--strict'];
+  const result = await cli(...flags);
+  assert.equal(result.code, 1, result.error);
+  assert.ok(result.report.findings.some(entry => entry.kind === 'discovery-coverage-lost' && entry.path === 'src/candidate.ts' && entry.target === 'api:audit/candidate'));
+  await writeFile(registry, registered);
+  await writeFile(definition, 'invalid local contract');
+  assert.deepEqual(await cli(...flags), result);
 });
 
 test('M-07 integration tolerates checkout CRLF and check distinguishes EOL from edited YAML', async context => {
@@ -383,6 +457,96 @@ test('M-08 M-09 discover two clients without a map, refuse stale plans, then wri
   const report = await cli('audit', '--base', enabled, '--head', disabled, '--strict', '--verify-catalog');
   assert.equal(report.code, 1, report.error);
   assert.ok(report.report.bindings.some(entry => entry.status === 'changed' && entry.evidence.file === 'src/adapter.ts'));
+});
+
+test('F5 starts without either JSON and CI detects a third client without registry edits', async context => {
+  const { root, file, cli, commit } = await fixture(context);
+  await mkdir(join(root, 'api'));
+  const registry = join(root, 'arch.client-sources.json');
+  const map = join(root, 'arch.bindings.json');
+  const adapter = (name, url) => `export const ${name} = {\n/** @archEndpoint GET ${url} */\nget() { return { name: "example" }; }\n};\n`;
+  const contract = (name, url, module) => JSON.stringify({ openapi: '3.0.3', 'x-arch-ref': `api:audit/${name}`, 'x-arch-clients': [module],
+    paths: { [url]: { get: { operationId: 'Get', responses: { '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/Result' } } } } } } } },
+    components: { schemas: { Result: { type: 'object', additionalProperties: false, properties: { name: { type: 'string' } } } } } });
+  const addClient = async (name, module = `src/${name}.ts`, code = adapter(name, `/${name}`)) => {
+    await writeFile(join(root, module), code);
+    await writeFile(join(root, `api/${name}.json`), contract(name, `/${name}`, module));
+  };
+  await rm(map);
+  await writeFile(file, '/**\n * @arch component ui website -- Profile screen\n */\nexport function show() { return ""; }\n');
+  assert.equal((await cli('extract')).code, 0);
+  await commit('Clean application with no client registry or bindings');
+  for (const [sequence, name] of ['first', 'second', 'third'].entries()) {
+    const previous = (await git(root, ['rev-parse', 'HEAD'])).trim();
+    const mapBefore = sequence ? await readFile(map) : undefined;
+    const registryBefore = sequence ? await readFile(registry) : undefined;
+    const method = name === 'second' ? 'list' : 'get';
+    if (name === 'second') {
+      await addClient(name, 'src/second.ts', `/* generated using openapi-typescript-codegen -- do not edit */\nimport { request as __request } from './request.ts';\nexport class second {\nstatic list() { return __request({}, { method: 'GET', url: '/second' }); }\n}\n`);
+      await writeFile(join(root, 'src/request.ts'), 'export const request = (_config: object, _options: object) => ({ name: "example" });\n');
+    } else await addClient(name);
+    const text = await readFile(file, 'utf8');
+    await writeFile(file, text.replace('export function show', `import { ${name} } from './${name}.ts';\nexport function show`).replace('return ', `return ${name}.${method}().name + `));
+    const head = await commit(`Developer adds ${name} client and call without maintenance`);
+    const actual = spawnSync(process.execPath, [fileURLToPath(new URL('../examples/rollout/ci-check.mjs', import.meta.url)),
+      '--cli', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), '--root', root, '--base', previous, '--head', head, '--strict'], { encoding: 'utf8' });
+    assert.equal(actual.status, 1, actual.stderr);
+    assert.ok(JSON.parse(actual.stdout).findings.some(entry => entry.kind === 'binding-new' && entry.path === 'src/ui.ts' && entry.target === `api:audit/${name}`), `${name}: ${actual.stdout}`);
+    if (mapBefore) assert.deepEqual(await readFile(map), mapBefore); else await assert.rejects(readFile(map), { code: 'ENOENT' });
+    if (registryBefore) assert.deepEqual(await readFile(registry), registryBefore); else await assert.rejects(readFile(registry), { code: 'ENOENT' });
+    const flags = ['--base', previous, '--worktree'];
+    if (!sequence) {
+      assert.equal((await cli('maintain', ...flags)).report.blocked, true);
+      await writeFile(registry, JSON.stringify({ version: '1', managed: ['component:audit/ui'], sources: [] }));
+    }
+    const preview = await cli('maintain', ...flags, '--patch', '--json');
+    assert.equal(preview.code, 0, preview.error);
+    assert.deepEqual(preview.report.outputs.map(item => item.path).sort(), ['arch.bindings.json', 'arch.catalog.yaml', 'arch.client-sources.json', 'src/ui.ts']);
+    for (const { path } of preview.report.outputs) assert.ok(preview.report.patch.includes(`+++ b/after/${path}`), path);
+    const applied = await cli('maintain', ...flags, '--apply', '--expected', head, '--plan', preview.report.planId);
+    assert.equal(applied.code, 0, applied.error);
+    assert.deepEqual((await cli('maintain', ...flags)).report.outputs, []);
+    assert.equal((await cli('check')).code, 0);
+    await commit(`Maintainer accepts evidenced ${name} client`);
+  }
+  const current = JSON.parse(await readFile(map, 'utf8'));
+  assert.deepEqual(current.bindings.map(entry => entry.ref), ['api:audit/first', 'api:audit/second', 'api:audit/third']);
+  assert.equal(current.managed, undefined);
+  const reviewed = (await git(root, ['rev-parse', 'HEAD'])).trim();
+  const firstContract = join(root, 'api/first.json');
+  const before = await readFile(firstContract, 'utf8');
+  await writeFile(firstContract, before.replace('"name":{"type":"string"}', '"anotherName":{"type":"string"}'));
+  const conflicting = await cli('maintain', '--base', reviewed, '--worktree');
+  assert.equal(conflicting.report.blocked, true);
+  assert.ok(conflicting.report.findings.some(entry => entry.kind === 'response-contract-disagreement' && entry.field === 'name'));
+  await writeFile(firstContract, before);
+  await rm(registry);
+  const revoked = await commit('Registry was removed');
+  const removed = await cli('audit', '--base', reviewed, '--head', revoked, '--strict');
+  assert.equal(removed.code, 1, removed.error);
+  assert.ok(removed.report.findings.some(entry => entry.kind === 'discovery-authorization-lost'));
+});
+
+test('F6 previews exact text without changing bytes and reuses the same reviewed plan', async context => {
+  const { root, file, base, cli } = await fixture(context);
+  const modified = original.replace('return response.name;', 'return response.tier;').replaceAll('\n', '\r\n');
+  await writeFile(file, modified);
+  const args = ['--base', base, '--worktree'];
+  const summary = await cli('maintain', ...args);
+  assert.equal(summary.report.patch, undefined);
+  const preview = await cli('maintain', ...args, '--patch', '--json');
+  assert.equal(preview.code, 0, preview.error);
+  assert.equal(preview.report.planId, summary.report.planId);
+  assert.match(preview.report.patch, /^diff --git a\/before\/arch\.catalog\.yaml/);
+  assert.match(preview.report.patch, /^\+.*@arch response.*"usedFields":\["tier"\]\}\r$/m);
+  assert.equal(await readFile(file, 'utf8'), modified);
+  const check = spawnSync('git', ['-C', root, 'apply', '-p2', '--check', '--'], { input: preview.report.patch, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+  const applied = await cli('maintain', ...args, '--apply', '--expected', base, '--plan', preview.report.planId);
+  assert.equal(applied.code, 0, applied.error);
+  const reverse = spawnSync('git', ['-C', root, 'apply', '-p2', '--reverse', '--check', '--'], { input: preview.report.patch, encoding: 'utf8' });
+  assert.equal(reverse.status, 0, reverse.stderr);
+  assert.deepEqual((await cli('maintain', ...args, '--patch', '--json')).report.outputs, []);
 });
 
 test('M-11 modifies a multiline response while preserving CRLF and adjacent declarations', async context => {

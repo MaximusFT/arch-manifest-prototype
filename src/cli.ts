@@ -28,7 +28,7 @@ const usage = `Usage: arch <command> [options]
   audit   --root <repo> --base <sha> (--head <sha> | --worktree) [--bindings <file.json>] [--strict] [--json]
       [--config <file.yaml>] [--base-app <git-relative-directory>] [--base-config <file.yaml>] [--verify-catalog]
   bindings plan --root <repo> --base <sha> (--head <sha> | --worktree) [--json]
-  maintain --root <repo> --base <sha> --worktree [--bindings <file.json>] [--apply --expected <sha> --plan <id>]
+  maintain --root <repo> --base <sha> --worktree [--bindings <file.json>] [--patch | --apply --expected <sha> --plan <id>]
   maintain recover --root <repo>
   integration <preview|install|remove> --root <repo>
   inventory --scope <file.json> [--repository <id>]
@@ -75,7 +75,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
         namespace: { type: 'string' }, application: { type: 'string' }, system: { type: 'string' }, owner: { type: 'string' },
         base: { type: 'string' }, head: { type: 'string' }, worktree: { type: 'boolean' }, bindings: { type: 'string' }, strict: { type: 'boolean' }, json: { type: 'boolean' },
         apply: { type: 'boolean' }, expected: { type: 'string' },
-        plan: { type: 'string' },
+        plan: { type: 'string' }, patch: { type: 'boolean' },
         'base-app': { type: 'string' }, 'base-config': { type: 'string' },
         'verify-catalog': { type: 'boolean' },
         scope: { type: 'string' }, repository: { type: 'string' }, slice: { type: 'string' }, partial: { type: 'boolean' },
@@ -87,6 +87,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       return 0;
     }
     const [command, ...files] = positionals;
+    if (values.patch && (command !== 'maintain' || files.length || values.apply)) throw new Error('--patch requires a read-only maintain preview');
     if (!['init', 'extract', 'check', 'audit', 'bindings', 'maintain', 'integration', 'inventory', 'aggregate', 'diff', 'drift', 'merge', 'graph', 'explore', 'view', 'query', 'mcp'].includes(command)) throw new Error(`Unknown command: ${command}`);
     if (values.snapshot !== undefined && (!['view', 'query', 'mcp'].includes(command) || files.length || !values.snapshot)) throw new Error('--snapshot replaces catalog files for view, query or mcp');
     if (values.webmcp && (command !== 'view' || !values.snapshot)) throw new Error('--webmcp requires view with --snapshot');
@@ -173,7 +174,9 @@ export async function runCli(args: string[], output: ConsoleOutput = {
         if (!values.worktree || values.head || (values.apply && (!values.expected || !values.plan))) throw new Error('maintain requires --worktree and --apply requires --expected and --plan');
         const options = { ...values, base: values.base };
         const result = await maintain(root, config, configLocation.source, options);
-        output.stdout(`${JSON.stringify(result, null, 2)}\n`);
+        if (values.patch && !values.json && 'patch' in result) {
+          output.stdout(`Plan: ${result.planId}${result.blocked ? ' (blocked; inspect JSON findings)' : ''}\n${result.patch || 'No proposed edits.\n'}`);
+        } else output.stdout(`${JSON.stringify(result, null, 2)}\n`);
         return values.strict && result.findings.some(finding => finding.status !== 'matched') ? 1 : 0;
       }
       const catalog = await extractRepository(root, config, configLocation.source);

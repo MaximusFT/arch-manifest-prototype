@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { glob, lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { parseEntityRef, stringifyEntityRef } from '@backstage/catalog-model';
-import { parseDocument } from 'yaml';
+import { LineCounter, parseDocument } from 'yaml';
 import { mergeCatalogs, validateConfig, type CatalogEntity, type RepoConfig } from './catalog.ts';
 import { anchorNested, configLocations, sourceLocations, type Locate } from './locations.ts';
 import { scriptPattern } from './source-support.ts';
@@ -101,12 +101,17 @@ function tags(source: ts.SourceFile, range: Comment): Tag[] {
 }
 
 function json(tag: Tag, path: string): unknown {
+  const text = tag.payload ?? '';
+  const counter = new LineCounter();
+  const issue = parseDocument(text, { uniqueKeys: true, schema: 'json', lineCounter: counter }).errors[0];
+  const invalid = (line: number) => fail(path, line, `Invalid ${tag.verb} JSON; use strict JSON with unique keys`);
+  if (issue) invalid(tag.line + counter.linePos(issue.pos[0]).line - 1);
   try {
-    const text = tag.payload ?? '';
-    const value: unknown = JSON.parse(text);
-    if (parseDocument(text, { uniqueKeys: true, schema: 'json' }).errors.length) throw new Error('Invalid JSON map');
-    return value;
-  } catch { fail(path, tag.line, `Invalid ${tag.verb} JSON; use strict JSON with unique keys`); }
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    const position = error instanceof Error ? /\bposition (\d+)/.exec(error.message)?.[1] : undefined;
+    return invalid(position === undefined ? tag.line : tag.line + text.slice(0, Number(position)).split('\n').length - 1);
+  }
 }
 
 function list(value: unknown, maximum: number, path: string, tag: Tag): string[] {

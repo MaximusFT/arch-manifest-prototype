@@ -58,6 +58,8 @@ export async function rollout(scopePath: string, options: Options) {
   const discovered = new Map<string, Repository>();
   const archived = new Set(scope.repositories.flatMap(repo => repo.archived && repo.path ? [resolve(base, repo.path)] : []));
   const inaccessible: Repo[] = [];
+  const excludedPaths = new Set<string>();
+  const unpacked = new Set<string>();
   const verifiedRoot = async (path: string) => (await probe(path))?.isDirectory() && await realpath(path) === path;
   for (const repo of scope.repositories) {
     if (repo.archived || !repo.path) {
@@ -74,7 +76,7 @@ export async function rollout(scopePath: string, options: Options) {
     while (stack.length) {
       const next = stack.pop()!;
       const rel = normalize(relative(root, next));
-      if (rel && scope.exclude.some(value => rel === value || rel.startsWith(`${value}/`))) continue;
+      if (rel && scope.exclude.some(value => rel === value || rel.startsWith(`${value}/`))) { excludedPaths.add(rel); continue; }
       if (++visited > 20000) throw new Error('Inventory exceeds 20000 directories; narrow the scope');
       const children = await readdir(next, { withFileTypes: true }).catch(error => {
         inaccessible.push({ repositoryId: `unreadable-${checksum(normalize(relative(root, next))).slice(0, 12)}`, mode: 'inventory', status: 'inaccessible', reason: `Directory unavailable: ${normalize(relative(root, next)) || '.'} (${error.code ?? 'unknown'})`, apps: [] });
@@ -88,9 +90,17 @@ export async function rollout(scopePath: string, options: Options) {
     if (!await verifiedRoot(root)) { inaccessible.push({ repositoryId: `scope-root-${index + 1}`, mode: 'inventory', status: 'inaccessible', reason: 'Missing or unsafe root', apps: [] }); continue; }
     await scan(root, root, async (path, children) => {
       if (archived.has(path)) return false;
-      if (!children.includes('.git')) return true;
       const portablePath = normalize(relative(root, path)) || basename(root);
-      if (!discovered.has(path)) discovered.set(path, { id: `repo-${checksum(portablePath).slice(0, 16)}`, path });
+      if (children.includes('.git')) {
+        if (!discovered.has(path)) discovered.set(path, { id: `repo-${checksum(portablePath).slice(0, 16)}`, path });
+      } else if (!unpacked.has(path) && ![...discovered.keys()].some(checkout => inside(checkout, path))) {
+        const configs = children.filter(name => configName.test(name)).sort();
+        if (configs.length) {
+          unpacked.add(path);
+          const reason = `No verified Git revision for ${portablePath}; authorize a checkout or explicitly exclude it`;
+          inaccessible.push({ repositoryId: `unversioned-${checksum(portablePath).slice(0, 16)}`, path, mode: 'inventory', status: 'inaccessible', reason, apps: configs.map(config => ({ config, directory: '.', status: 'inaccessible', reason })) });
+        }
+      }
       return true;
     });
   }
@@ -100,15 +110,23 @@ export async function rollout(scopePath: string, options: Options) {
   const pending = [...discovered].filter(([, repo]) => !options.repository || repo.id === options.repository).sort((left, right) => left[1].id.localeCompare(right[1].id, 'en'));
   const size = scope.batchSize ?? 3;
   const scopeIdentity = checksum(JSON.stringify({ roots, repositories: pending.map(([path, { revision: _revision, sha256: _digest, ...repo }]) => [path, repo]), exclude: [...scope.exclude].sort(), mode: scope.mode, size, repository: options.repository, system: options.system, application: options.application, partial: Boolean(options.partial) }));
-  const batchResults: { repositories: string[]; processed: number; reused: number; rejected: number }[] = [];
+  const batchResults: { repositories: string[]; inputs: { repositoryId: string; config: string; applicationId: string }[]; processed: number; reused: number; rejected: number }[] = [];
   const totals = { processed: 0, reused: 0, rejected: 0 };
   const revalidate: (() => Promise<void>)[] = [];
   let prior: string | undefined;
+  const expectedInputs: typeof batchResults[number]['inputs'] = [];
   if (options.resume) {
     if (!artifacts || !/^run-[a-zA-Z0-9]+$/.test(options.resume)) throw new Error('Resume requires an earlier run name in the approved artifact directory');
     const candidate = resolve(artifacts, options.resume);
     const receipt = JSON.parse(await readArtifactFile(await checkedPath(candidate, 'checkpoint.json'), 'JSON'));
     if (!receipt || receipt.version !== '1' || receipt.toolkitVersion !== version || receipt.scope !== scopeIdentity) throw new Error('Checkpoint scope or version differs; start a fresh aggregate');
+    for (const file of (await readdir(candidate)).filter(name => /^batch-[1-9]\d{0,3}\.json$/.test(name)).sort()) {
+      const batch = JSON.parse(await readArtifactFile(await checkedPath(candidate, file), 'JSON'));
+      if (!batch || !Array.isArray(batch.repositories)) throw new Error('Invalid batch checkpoint');
+      if (batch.inputs === undefined) continue;
+      if (!Array.isArray(batch.inputs) || batch.inputs.some((input: unknown) => !input || typeof input !== 'object' || !('repositoryId' in input) || typeof input.repositoryId !== 'string' || !batch.repositories.includes(input.repositoryId) || !('config' in input) || typeof input.config !== 'string' || !('applicationId' in input) || typeof input.applicationId !== 'string')) throw new Error('Invalid batch input inventory');
+      expectedInputs.push(...batch.inputs);
+    }
     prior = candidate;
   }
   const run = artifacts ? await mkdtemp(join(artifacts, 'run-')) : undefined;
@@ -249,19 +267,24 @@ export async function rollout(scopePath: string, options: Options) {
     const batch = pending.slice(index, index + size);
     const previous = { ...totals };
     await Promise.all(batch.map(inspectRepository));
-    const result = { repositories: batch.map(([, repo]) => repo.id), processed: totals.processed - previous.processed, reused: totals.reused - previous.reused, rejected: totals.rejected - previous.rejected };
+    const repositories = batch.map(([, repo]) => repo.id);
+    const batchInputs = inputs.filter(input => repositories.includes(input.repositoryId)).sort((left, right) => left.file.localeCompare(right.file, 'en')).map(({ repositoryId, config, applicationId }) => ({ repositoryId, config, applicationId }));
+    const result = { repositories, inputs: batchInputs, processed: totals.processed - previous.processed, reused: totals.reused - previous.reused, rejected: totals.rejected - previous.rejected };
     batchResults.push(result);
     if (run && options.aggregate) await writeFile(join(run, `batch-${batchResults.length}.json`), JSON.stringify(result), { flag: 'wx', mode: 0o600 });
     if (options.batches === batchResults.length && index + size < pending.length) return { status: 'paused', run, batches: batchResults, ...totals, remainingRepositories: pending.length - index - size };
   }
   repos = [...new Set([...repos, ...inaccessible.filter(repo => !options.repository || repo.repositoryId === options.repository)])].sort((left, right) => left.repositoryId.localeCompare(right.repositoryId, 'en'));
   inputs.sort((left, right) => left.file.localeCompare(right.file, 'en'));
-  const inventory = { version: '1', toolkitVersion: version, groups: batchResults.length, batches: batchResults, ...totals, repositories: repos, coverage: { repositories: repos.length, applications: repos.reduce((sum, repo) => sum + repo.apps.length, 0), issuedInputs: inputs.length } };
+  const inventory = { version: '1', toolkitVersion: version, groups: batchResults.length, batches: batchResults, ...totals, repositories: repos, excludedPaths: [...excludedPaths].sort(), coverage: { repositories: repos.length, applications: repos.reduce((sum, repo) => sum + repo.apps.length, 0), issuedInputs: inputs.length } };
   if (!artifacts || !run) return { ...inventory, status: 'inventory' };
   const json = (file: string, value: unknown) => writeFile(join(run, file), `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
   await json('inventory.json', inventory);
   if (!options.aggregate) return { ...inventory, run, status: 'inventory' };
   const skipped = repos.filter(repo => repo.status !== 'excluded' && (repo.status === 'inaccessible' || !inputs.some(input => input.repositoryId === repo.repositoryId))).map(repo => ({ repositoryId: repo.repositoryId, reason: repo.reason ?? repo.status }));
+  const inputKey = ({ repositoryId, config, applicationId }: typeof expectedInputs[number]) => JSON.stringify([repositoryId, config, applicationId]);
+  const present = new Set(inputs.map(inputKey));
+  for (const input of expectedInputs) if (!present.has(inputKey(input))) skipped.push({ repositoryId: input.repositoryId, reason: `Previously issued input is absent: ${input.config} (${input.applicationId})` });
   const locations = new Map<string, Input>();
   const conflicts: { ref: string; first: string; second: string }[] = [];
   for (const input of inputs) for (const entity of input.entities) {
