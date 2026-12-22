@@ -28,6 +28,8 @@ The demo creates a fresh `.demo/commerce-*` directory with three extracted catal
 
 For a separate static GitHub Pages-ready example, run `npm run demo:crm`. [Cedar CRM: setup and walkthrough](examples/crm/README.md) covers three fictional repositories, API exchanges, component usage, storage, policies, and external integrations. It opens its combined YAML automatically and lets visitors replace it locally.
 
+Run `npm run demo:crm:source` to build the same declared model from the three independent [TS fixture projects](examples/crm-source/README.md). `noSystem` explicitly omits the configured system default; `nativeDependsOn` emits only the native Backstage property. Existing `dependsOn` still emits both forms.
+
 Open its combined catalog in the browser:
 
 ```sh
@@ -315,6 +317,8 @@ When a repository contains the markup or manifest, the skill instructs the agent
 3. On PR review, flag: new calls/dependencies without declarations, declarations whose code was removed, business modules without a description/owner, and constraint violations.
 4. Never invent relations: unknown targets are reported as questions, not written as facts.
 
+See the [maintenance guide](docs/manifest/MAINTENANCE.md) for client discovery without an existing binding map, committed auditing, reviewed multi-file maintenance and recovery, and resumable aggregation. Installing the integration supplies local guidance; it does not start an agent or activate CI.
+
 ## Development
 
 Requires Node.js 24+. Run from the package root:
@@ -422,6 +426,34 @@ operations:
 ```
 
 Operation names are unique within a call. Request, response, and relative `source` (`path` and `line`) are optional. The field lists are independently documented subsets, not inferred or assumed exhaustive. Responses do not create reverse dependencies. This extension does not replace containment, storage, event, or composition relationships, and it does not describe what happened during an execution.
+
+The same exchange can be declared next to a JS/TS business entry point (including JSX/TSX and MJS/CJS/MTS/CTS):
+
+```ts
+// @arch component item-summary module -- Display the selected item
+// @arch calls api:catalog/item-api -- Load the item summary
+// @arch operation GetItem
+// @arch request {"type":"ItemInput","format":"JSON","selectedFields":["id"]}
+// @arch response {"type":"Item","schemaFields":["id","label","category"],"selectedFields":["id","label"],"usedFields":["label"]}
+```
+
+An operation attaches to the current `calls` tag. Add another `operation` rather than repeating the call. A message must be one strict JSON object with `type`. Omitted lists describe unknown coverage. `@arch categories ["Item identifiers"]` attaches once to the current `reads` or `writes` tag, not to `sharesState`. A new ordinary tag ends the detail context. `@arch external true` explicitly marks a Component boundary.
+
+In its own comment, use `@arch entity <JSON>` for a native API, Resource or System. For multiline JSON use one block comment and terminate with `@arch end`. For example:
+
+```ts
+/* @arch entity {
+  "apiVersion":"backstage.io/v1alpha1", "kind":"Resource",
+  "metadata":{"name":"basket","description":"Session basket"},
+  "spec":{"type":"state","owner":"checkout","architecture":{
+    "storagePolicy":{"retention":{"mechanism":"TTL","scope":"Basket","durationDays":1}}
+  }}
+}
+@arch end
+*/
+```
+
+Use inline definitions in comment entities. For long contracts, policy files or non-JS/TS repositories, use native `entities` in YAML and the existing guarded `definitionFile` option for API definitions. Define each full ref once. Existing YAML-created entities are now anchored at their declaration rather than all at line 1; regenerate and review coordinate-only changes. CLI generation remains read-only until the explicit `extract` write.
 
 ### Snapshot Analysis
 

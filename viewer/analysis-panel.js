@@ -84,14 +84,29 @@ export function analysisPanel({ html, button, detail, model, navigation, refresh
     return entry;
   }
 
-  function impactRow(item, target, withPath) {
+  function impactRow(item, target, nodes) {
     const row = html('details', undefined, 'analysis-entry');
     row.setAttribute('data-impact-status', item.status ?? 'dependency');
-    row.append(html('summary', `${item.ref} · ${item.status ? labels[item.status] : item.level === 1 ? 'Direct' : `Indirect · ${item.level} steps`}`));
+    const name = ref => nodes.get(ref)?.name ?? ref;
+    const summary = html('summary');
+    if (item.level) summary.append(html('strong', `Step ${item.level} · `));
+    summary.append(name(item.ref));
+    if (item.status) summary.append(` · ${labels[item.status]}`);
+    if (item.path) {
+      const bySource = Map.groupBy(item.path, edge => edge.source);
+      const references = item.references.toReversed();
+      const path = references.slice(0, -1).map((from, index) => {
+        const to = references[index + 1];
+        const provision = (bySource.get(to) ?? []).find(edge => ['provides', 'publishes'].includes(edge.type) &&
+          (bySource.get(from) ?? []).some(link => link.target === edge.target && ['calls', 'consumes', 'subscribes'].includes(link.type)));
+        return `${name(from)}${provision ? ` via ${name(provision.target)}` : ''}`;
+      });
+      summary.append(html('span', [...path, name(references.at(-1))].join(' → '), 'impact-path'));
+    }
+    row.append(summary, html('p', item.ref));
     row.append(html('p', [item.owner ?? 'Owner unknown', item.page, item.microfrontend].filter(Boolean).join(' · ')));
     if (item.ambiguous) row.append(html('p', 'Multiple providers are declared; the runtime target is not known.'));
     if (item.alternatives) row.append(html('p', 'Other shortest paths exist.'));
-    if (withPath) row.append(html('p', item.references.toReversed().join(' → ')));
     for (const edge of new Set([...(item.path ?? item.edges ?? []), ...(item.direct ?? [])])) {
       const declaration = html('div', undefined, 'analysis-declaration');
       declaration.append(edgeControl(edge, target), html('small', edge.sourceLocation ? `${edge.sourceLocation.path}:${edge.sourceLocation.line}` : 'Source unavailable'));
@@ -121,23 +136,38 @@ export function analysisPanel({ html, button, detail, model, navigation, refresh
         }));
       }
     }
-    toolbar.append(select('Impact depth', [['1', 'Direct only'], ['2', 'Two levels'], ['3', 'Three levels'], ['all', 'All available levels']], Number.isFinite(depth) ? String(depth) : 'all', value => { depth = value === 'all' ? Infinity : Number(value); refresh(); }));
+    const finiteDepth = Number.isFinite(depth);
+    const depths = Array.from({ length: Math.max(4, finiteDepth ? depth : 0) }, (_, index) => [String(index + 1), index ? `Up to ${index + 1} dependency steps` : '1 step · direct only']);
+    const setDepth = value => {
+      depth = value;
+      refresh();
+      panel.querySelector('[aria-label="Impact depth"]')?.focus();
+    };
+    const depthControl = select('Impact depth', [...depths, ['all', 'All declared dependency steps']], finiteDepth ? String(depth) : 'all', value => setDepth(value === 'all' ? Infinity : Number(value)));
+    depthControl.setAttribute('aria-describedby', 'impact-depth-note');
+    toolbar.append(depthControl);
     const result = impact(subject, nodes, incident, depth);
     const direct = result.consumers.filter(item => item.level === 1);
     const other = result.consumers.filter(item => item.level > 1);
     const teams = [...new Set(direct.map(item => item.owner ?? 'Owner unknown'))].sort();
     const pages = [...new Set(direct.map(item => item.page).filter(Boolean))].sort();
+    const depthNote = html('p', 'Steps count back from the selected item to its consumers. A connection through an API or event contract counts as one step; containment does not count.');
+    depthNote.id = 'impact-depth-note';
     panel.append(html('h3', subject.field ? `Consider removing ${subject.direction}.${subject.field}` : 'Review a possible dependency change'),
       html('p', [subject.ref, subject.operation].filter(Boolean).join(' · ')),
       html('p', `${direct.length} direct · ${other.length} indirect · ${pages.length} pages · ${teams.length} owner groups`, 'analysis-count'),
+      depthNote,
       html('p', 'Declared coverage only. Absence from a list does not establish compatibility. Indirect dependency is not field usage.'));
     if (pages.length) panel.append(html('p', `Pages: ${pages.join(', ')}`));
     if (teams.length) panel.append(html('p', `Owners: ${teams.join(', ')}`));
     if (result.providers.length > 1) panel.append(html('p', `Ambiguous providers: ${result.providers.join(', ')}`));
     if (subject.ref.startsWith('api:') && !result.providers.length) panel.append(html('p', 'No provider in the imported catalog.'));
-    if (result.truncated) panel.append(html('p', `${result.truncated} additional dependencies beyond this depth.`));
+    if (result.truncated) panel.append(html('p', `${result.truncated} more ${result.truncated === 1 ? 'consumer' : 'consumers'} at step ${depth + 1}.`),
+      button(`Show step ${depth + 1}`, () => setDepth(depth + 1)));
+    const directByRef = new Map(direct.map(item => [item.ref, item]));
+    const findings = result.findings.map(item => ['used', 'operation'].includes(item.status) ? { ...directByRef.get(item.ref), ...item } : item);
     const groups = subject.operation ? [
-      ...Object.entries(labels).map(([key, label]) => [label, result.findings.filter(item => item.status === key)]), ['Indirect dependencies', other],
+      ...Object.entries(labels).map(([key, label]) => [label, findings.filter(item => item.status === key)]), ['Indirect dependencies', other],
     ] : subject.ref.startsWith('resource:') ? [
       ['Readers', direct.filter(item => item.direct.some(edge => edge.type === 'reads'))],
       ['Writers', direct.filter(item => item.direct.some(edge => edge.type === 'writes'))], ['Indirect dependencies', other],
@@ -146,7 +176,7 @@ export function analysisPanel({ html, button, detail, model, navigation, refresh
     for (const [label, items] of groups) {
       if (!items.length) continue;
       const group = detail(panel, `${label} (${items.length})`);
-      for (const item of items.slice(0, Math.max(0, limit - shown))) { group.append(impactRow(item, subjectModel, Boolean(item.path))); shown++; }
+      for (const item of items.slice(0, Math.max(0, limit - shown))) { group.append(impactRow(item, subjectModel, nodes)); shown++; }
     }
     const total = groups.reduce((sum, [, items]) => sum + items.length, 0);
     if (!total) panel.append(html('p', 'No matching declared dependents in the imported catalog.'));

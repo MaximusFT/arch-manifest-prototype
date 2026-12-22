@@ -17,19 +17,20 @@ const text = file => readFile(file, 'utf8');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const cedarRevision = '1ccea8fdf2072cdcda882874d57611047e7c0a86';
 
-export async function buildCrmSite(output) {
+export async function buildCrmSite(output, inputs) {
   const example = join(project, 'examples/crm');
   const repositories = ['workspace', 'core', 'integrations'];
-  const sources = await Promise.all(repositories.map(name => text(join(example, `${name}.yaml`))));
+  const sources = inputs ? inputs.map(input => input.yaml) : await Promise.all(repositories.map(name => text(join(example, `${name}.yaml`))));
   const { entities } = await mergeCatalogs(await Promise.all(sources.map(source => parseCatalogYaml(source))));
   const equalPath = require.resolve('ajv/dist/runtime/equal');
   const deepEqual = createRequire(equalPath).resolve('fast-deep-equal');
   await cp(join(project, 'viewer'), output, { recursive: true });
   const yaml = dirname(require.resolve('yaml/package.json'));
   await mkdir(join(output, 'vendor'));
+  await mkdir(join(output, 'catalogs'));
   await cp(join(yaml, 'browser'), join(output, 'vendor/yaml'), { recursive: true });
   await Promise.all([
-    cp(example, join(output, 'catalogs'), { recursive: true, filter: file => file === example || /\/(workspace|core|integrations)\.yaml$/.test(file.replaceAll('\\', '/')) }),
+    ...repositories.map((name, index) => writeFile(join(output, 'catalogs', `${name}.yaml`), sources[index], { flag: 'wx' })),
     writeFile(join(output, 'vendor/yaml-LICENSE'), await text(join(yaml, 'LICENSE'))),
     writeFile(join(output, 'vendor/ajv-LICENSE'), await text(join(dirname(require.resolve('ajv/package.json')), 'LICENSE'))),
     writeFile(join(output, 'vendor/fast-deep-equal-LICENSE'), await text(join(dirname(deepEqual), 'LICENSE'))),
@@ -44,7 +45,7 @@ export async function buildCrmSite(output) {
   ]);
   const snapshotPath = join(output, 'snapshot.json');
   await writeFile(snapshotPath, JSON.stringify({ version: '0.1', scenarios, inputs: repositories.map((repository, index) => ({
-    file: `catalogs/${repository}.yaml`, repository, workingTree: false, revision: cedarRevision, sha256: digest(sources[index]),
+    file: `catalogs/${repository}.yaml`, repository, workingTree: inputs?.[index].workingTree ?? false, revision: inputs?.[index].revision ?? cedarRevision, sha256: digest(sources[index]),
   })) }, null, 2));
   const snapshot = await loadSnapshot(snapshotPath);
   await writeFile(join(output, 'journeys.json'), JSON.stringify({ version: '0.1', catalogId: digest(await text(join(output, 'combined.yaml'))),

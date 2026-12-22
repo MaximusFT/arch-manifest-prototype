@@ -1,0 +1,10 @@
+version: "0.1"
+namespace: demo
+application: component:demo/integration-worker
+defaults:
+  system: system:demo/cedar-crm
+  owner: group:demo/integrations
+  lifecycle: experimental
+output: arch.catalog.yaml
+include:
+  - src/**/*.ts

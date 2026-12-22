@@ -1,6 +1,6 @@
 {
   "name": "arch-manifest-prototype",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Declare architecture next to code, generate Backstage catalogs, and review relationships across repositories.",
   "keywords": ["architecture", "backstage", "catalog", "annotations", "mermaid"],
   "private": true,
@@ -18,7 +18,8 @@
     },
     "./catalog.schema.json": "./catalog.schema.json",
     "./config.schema.json": "./config.schema.json",
-    "./evidence.schema.json": "./evidence.schema.json"
+    "./evidence.schema.json": "./evidence.schema.json",
+    "./scope.schema.json": "./scope.schema.json"
   },
   "files": [
     "dist",
@@ -26,8 +27,10 @@
     "catalog.schema.json",
     "config.schema.json",
     "evidence.schema.json",
+    "scope.schema.json",
     "README.md",
     ".agents/skills",
+    "docs/manifest",
     "examples"
   ],
   "scripts": {
@@ -37,6 +40,11 @@
     "test:package": "node scripts/verify-package.mjs",
     "demo": "node scripts/demo.mjs",
     "demo:crm": "node scripts/build-crm-site.mjs",
+    "demo:crm:source": "node scripts/demo-crm-source.mjs",
+    "rehearse:manifest": "node examples/rollout/rehearse.mjs src/cli.ts",
+    "test:remediation": "node --test tests/manifest-annotations.test.mjs tests/manifest-maintenance.test.mjs tests/manifest-recovery.test.mjs tests/manifest-rollout-boundaries.test.mjs tests/manifest-source-demo.test.mjs",
+    "test:pilot-fixes": "node scripts/check-pilot-fixes.mjs",
+    "test:maintenance-safety": "node scripts/check-pilot-fixes.mjs --safety",
     "verify": "npm run typecheck && npm test && npm run build",
     "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc --project tsconfig.json"

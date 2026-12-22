@@ -117,6 +117,14 @@ export async function frontendImports(page, url, commercePath) {
   await nav.getByRole('button', { name: 'backend' }).click();
   await page.locator('#inspector').getByText('<b>Literal fixture text</b>', { exact: true }).waitFor();
   assert.equal(await page.locator('#inspector b').count(), 0);
+  await page.evaluate(() => {
+    const query = new URLSearchParams(location.hash.slice(1));
+    query.set('scope', 'component:demo/place-order');
+    query.set('node', 'component:demo/place-order');
+    location.hash = query.toString();
+  });
+  await page.locator('#inspector').getByText('Some selections are unavailable. Open the matching manifest or return to Architecture.').waitFor();
+  assert.equal(await page.locator('#inspector').getByRole('button', { name: 'Analyze impact', exact: true }).count(), 0);
 }
 
 export async function researchRoute(page, url, staticUrl) {
@@ -210,6 +218,9 @@ export async function researchRoute(page, url, staticUrl) {
     release();
     await (await completed).finished();
     await page.getByText('No journeys attached.').waitFor();
+    assert.doesNotMatch(await page.locator('#components').textContent(), /customer-service/);
+    await page.locator('#frontend-mode').click();
+    await page.locator('#frontend-panel .client-row').first().waitFor();
     await page.unroute('**/journeys.json');
     const blocked = await page.context().newPage();
     await blocked.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('Unavailable'); } }));
@@ -217,7 +228,9 @@ export async function researchRoute(page, url, staticUrl) {
     await blocked.getByText('View links and bookmarks').click();
     await blocked.getByText('Storage unavailable. Views are kept in this tab only.').waitFor();
     await blocked.close();
+    return { importedAfterDelayedJourneys: true };
   }
+  return { importedAfterDelayedJourneys: false };
 }
 
 async function graphRoute(page, url) {
@@ -260,7 +273,43 @@ async function graphRoute(page, url) {
   assert.equal(await client.getByRole('button', { name: 'Toggle order-desk' }).getAttribute('aria-expanded'), 'false');
 }
 
-export async function analyticsRoute(page, url, fixtures, commercePath) {
+export async function impactDepthRoute(page, url, { imported = false } = {}) {
+  const cedar = new URL(url);
+  cedar.hash = '';
+  if (imported || new URLSearchParams(new URL(page.url()).hash.slice(1)).has('catalog')) {
+    await page.evaluate(() => {
+      const state = new URLSearchParams(location.hash.slice(1));
+      state.set('node', 'component:demo/place-order');
+      location.hash = state.toString();
+    });
+    await page.locator('#inspector').getByText('Some selections are unavailable. Open the matching manifest or return to Architecture.').waitFor();
+    assert.equal(await page.locator('#inspector').getByRole('heading', { name: 'place-order', exact: true }).count(), 0);
+    await page.goto(cedar.href);
+    await page.locator('#scenario-nav').getByRole('button', { name: 'Create order', exact: true }).waitFor();
+  }
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const ref = 'component:demo/place-order';
+    cedar.hash = new URLSearchParams({ scope: ref, node: ref }).toString();
+    await page.goto(cedar.href);
+    await page.locator('#inspector').getByRole('heading', { name: 'place-order', exact: true }).waitFor();
+    await page.locator('#inspector').getByRole('button', { name: 'Analyze impact', exact: true }).click();
+    const panel = page.locator('#analysis-panel');
+    const depth = panel.getByRole('combobox', { name: 'Impact depth' });
+    await depth.selectOption('1');
+    await panel.getByText('order-service → place-order', { exact: true }).waitFor();
+    assert.equal(await panel.locator('.impact-path').count(), 3);
+    assert.equal(await panel.getByText('order-confirmation via order-api → order-service → place-order', { exact: true }).count(), 0);
+    await panel.getByRole('button', { name: 'Show step 2', exact: true }).press('Enter');
+    assert.equal(await depth.inputValue(), '2');
+    assert.equal(await depth.evaluate(element => element === document.activeElement), true);
+    await panel.getByText('order-confirmation via order-api → order-service → place-order', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  }
+}
+
+export async function analyticsRoute(page, url, fixtures, commercePath, state = {}) {
+  await impactDepthRoute(page, url, state);
   const fromSite = async name => (await page.request.get(new URL(name, fixtures).href)).body();
   const upload = (locator, name, buffer) => locator.setInputFiles({ name, mimeType: name.endsWith('.json') ? 'application/json' : 'application/yaml', buffer });
   for (const width of [1440, 390]) {
@@ -343,15 +392,33 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
   const browser = await chromium.launch(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {});
   try {
-    for (const url of process.argv.slice(2)) {
+    const destinations = [];
+    const args = process.argv.slice(2);
+    for (let index = 0; index < args.length; index++) {
+      const kind = args[index];
+      if (kind === '--static' || kind === '--node') {
+        const url = args[++index];
+        if (!url || url.startsWith('--')) throw new Error(`${kind} requires a viewer URL`);
+        destinations.push({ url, staticSite: kind === '--static' });
+      } else if (kind.startsWith('--')) throw new Error(`Unknown browser route type: ${kind}`);
+      else destinations.push({ url: kind, staticSite: false });
+    }
+    for (const { url, staticSite } of destinations) {
       const context = await browser.newContext();
       const page = await context.newPage();
       page.setDefaultTimeout(8000);
       await graphRoute(page, url);
       await frontendRoute(page, url);
       await frontendImports(page, url, process.env.COMMERCE_CATALOG);
-      if (process.env.EXPLORER_RESEARCH) await researchRoute(page, url, url.includes('/explorer-') ? url : undefined);
-      if (process.env.EXPLORER_FIXTURES_URL) await analyticsRoute(page, url, process.env.EXPLORER_FIXTURES_URL, process.env.COMMERCE_CATALOG);
+      if (process.env.EXPLORER_FIXTURES_URL) await impactDepthRoute(page, url);
+      if (process.env.EXPLORER_RESEARCH) {
+        const state = await researchRoute(page, url, staticSite ? url : undefined);
+        if (staticSite) {
+          assert.equal(state.importedAfterDelayedJourneys, true);
+          console.log(`Static import after delayed Journeys verified: ${url}`);
+        }
+        if (process.env.EXPLORER_FIXTURES_URL) await analyticsRoute(page, url, staticSite ? url : process.env.EXPLORER_FIXTURES_URL, process.env.COMMERCE_CATALOG, { imported: state.importedAfterDelayedJourneys });
+      } else if (process.env.EXPLORER_FIXTURES_URL) await analyticsRoute(page, url, staticSite ? url : process.env.EXPLORER_FIXTURES_URL, process.env.COMMERCE_CATALOG);
       await context.close();
       console.log(`Frontend route passed: ${url}`);
     }
