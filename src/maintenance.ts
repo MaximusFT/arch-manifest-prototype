@@ -1,57 +1,83 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, open, realpath, rename, unlink } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { audit, checksum, git, revision } from './audit.ts';
 import type { RepoConfig } from './catalog.ts';
-import { extractFile, extractRepository } from './extract.ts';
-import { readArtifactFile } from './files.ts';
-import { encodeCatalogYaml, writeGeneratedCatalog } from './yaml.ts';
+import { audit, checksum, git, revision } from './audit.ts';
+import { extractCatalog, extractRepository } from './extract.ts';
+import { canonicalLines } from './files.ts';
+import { encodeCatalogYaml, GENERATED_MARKER } from './yaml.ts';
+import { inspect, transact, type Write } from './maintenance-transaction.ts';
 
-export async function maintain(root: string, config: RepoConfig, configPath: string, options: { base: string; bindings?: string; expected?: string; apply?: boolean }) {
-  const plan = await audit(root, config, { ...options, worktree: true });
-  const summary = { ...plan.report, planned: plan.edits.map(({ path, line }) => ({ path, line })), applied: false };
-  if (!options.apply || !plan.edits.length) return summary;
+type Options = { base: string; bindings?: string; expected?: string; apply?: boolean; plan?: string };
+
+export async function maintain(root: string, config: RepoConfig, configPath: string, options: Options) {
+  const parameters = { ...options, worktree: true, config: configPath };
+  const plan = await audit(root, config, parameters);
+  const sources = new Map(plan.sources);
+  const writes: Write[] = [];
+  const grouped = new Map<string, typeof plan.edits>();
+  for (const edit of plan.edits) {
+    const entries = grouped.get(edit.path) ?? [];
+    entries.push(edit);
+    grouped.set(edit.path, entries);
+  }
+  for (const [path, edits] of grouped) {
+    const before = sources.get(path)!;
+    const { text, mode } = await inspect(root, path);
+    if (text !== before || edits.some(edit => checksum(before) !== edit.digest)) throw new Error(`Input changed while planning: ${path}`);
+    const lines = before.match(/[^\r\n]*(?:\r\n|\n|\r|$)/g) ?? [];
+    for (const edit of [...edits].sort((left, right) => right.line - left.line)) {
+      const current = lines.slice(edit.line - 1, edit.line - 1 + (edit.count ?? 1));
+      const ending = /\r\n$|[\r\n]$/.exec(current.at(-1) ?? '')?.[0] ?? '';
+      if (current.map(line => line.replace(/\r\n$|[\r\n]$/g, '')).join('\n') !== edit.before) throw new Error(`Managed line changed: ${path}:${edit.line}`);
+      lines.splice(edit.line - 1, edit.count ?? 1, edit.after.replaceAll('\n', ending || (before.includes('\r\n') ? '\r\n' : '\n')) + ending);
+    }
+    const after = lines.join('');
+    sources.set(path, after);
+    if (after !== before) writes.push({ path, before, after, mode });
+  }
+  if (plan.bindingWrite) {
+    const { path, before, after } = plan.bindingWrite;
+    const { text, mode } = await inspect(root, path);
+    if (text !== before) throw new Error(`Bindings changed while planning: ${path}`);
+    writes.push({ path, before, after: before?.includes('\r\n') ? after.replaceAll('\n', '\r\n') : after, mode });
+  }
+  if (writes.length) {
+    const output = plan.config.output;
+    if (writes.some(write => write.path === output) || /(?:^|\/)(?:catalog-info|arch\.config)\.ya?ml$/i.test(output)) throw new Error('Refusing to overwrite an input or hand-written catalog');
+    const { text: before, mode } = await inspect(root, output);
+    plan.inputs.set(output, before);
+    if (before !== undefined && canonicalLines(before).split('\n', 1)[0] !== GENERATED_MARKER) throw new Error('Refusing to overwrite a hand-written catalog');
+    const after = await encodeCatalogYaml(await extractCatalog([...sources].map(([path, text]) => ({ path, text })), plan.config, configPath));
+    if (before === undefined || canonicalLines(before) !== after) writes.push({ path: output, before, after: before?.includes('\r\n') ? after.replaceAll('\n', '\r\n') : after, mode });
+  }
+  const fingerprint = (text: string | undefined) => text === undefined ? null : checksum(text);
+  const inputs = [...plan.inputs].sort(([left], [right]) => left.localeCompare(right, 'en')).map(([path, text]) => ({ path, sha256: fingerprint(text) }));
+  const outputs = writes.map(({ path, before, after, mode }) => ({ path, before: fingerprint(before), after: fingerprint(after), mode }));
+  const planId = checksum(JSON.stringify([plan.report.base, plan.report.head, inputs, outputs]));
+  const blocked = plan.report.findings.some(finding => finding.status === 'needs-review' || finding.status === 'unsupported');
+  const summary = { ...plan.report, planId, inputs, outputs, planned: plan.edits.map(({ path, line }) => ({ path, line })), blocked, applied: false };
+  if (!options.apply) return summary;
   const expected = await revision(root, options.expected ?? '');
   if (expected !== plan.report.head) throw new Error('HEAD does not match --expected');
-  const files = new Set(plan.edits.map(edit => edit.path));
-  if (files.size !== 1) throw new Error('Apply requires one managed source file; review multi-file changes separately');
-  if (plan.report.findings.some(finding => finding.status === 'needs-review' || finding.status === 'unsupported')) throw new Error('Review ambiguous findings before applying');
-  const [path] = files;
-  const file = resolve(root, path);
-  const lockPath = resolve(root, '.arch-maintenance.lock');
-  const lock = await open(lockPath, 'wx', 0o600);
-  const replace = async (content: string, from: string, mode: number) => {
-    const temp = `${file}.${randomUUID()}.tmp`;
-    const handle = await open(temp, 'wx', mode & 0o777);
-    try {
-      try { await handle.writeFile(content); await handle.sync(); } finally { await handle.close(); }
-      if (await realpath(file) !== file || checksum(await readArtifactFile(file, 'JSON')) !== checksum(from) || (await git(root, ['rev-parse', 'HEAD'])).trim() !== expected) throw new Error('Source or HEAD changed; no write performed');
-      await rename(temp, file);
-    } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+  if (options.plan !== planId) throw new Error('Reviewed plan does not match current inputs. Preview again and pass --plan <planId>.');
+  if (blocked) throw new Error('Review ambiguous findings before applying');
+  if (!writes.length) return summary;
+  const overrides = new Map(writes.map(write => [write.path, write.after]));
+  const prospective = await audit(root, config, { ...parameters, overrides, verifyCatalog: true });
+  if (prospective.report.findings.some(finding => finding.status !== 'matched')) throw new Error('Previewed changes leave unresolved findings; no files written');
+  const assertHead = async () => {
+    if ((await git(root, ['rev-parse', 'HEAD'])).trim() !== expected) throw new Error('HEAD changed; preview the new revision');
   };
-  try {
-    const details = await lstat(file);
-    const previous = await readArtifactFile(file, 'JSON');
-    if (plan.edits.some(edit => edit.digest !== checksum(previous))) throw new Error('Source changed since audit; no write performed');
-    const separator = previous.includes('\r\n') ? '\r\n' : '\n';
-    const lines = previous.split(separator);
-    for (const edit of [...plan.edits].sort((left, right) => right.line - left.line)) {
-      if (lines[edit.line - 1] !== edit.before) throw new Error('Managed line changed; no write performed');
-      lines.splice(edit.line - 1, 1, ...edit.after.split('\n'));
-    }
-    const next = lines.join(separator);
-    extractFile({ path, text: next }, config);
-    await replace(next, previous, details.mode);
-    try {
-      const entities = await extractRepository(root, config, configPath);
-      const verified = await audit(root, config, { ...options, worktree: true });
-      if (verified.report.findings.some(finding => finding.status !== 'matched')) throw new Error('Post-edit audit is not clean');
-      if (checksum(await readArtifactFile(file, 'JSON')) !== checksum(next) || (await git(root, ['rev-parse', 'HEAD'])).trim() !== expected) throw new Error('Source or HEAD changed before catalog generation');
-      await writeGeneratedCatalog(resolve(root, config.output), await encodeCatalogYaml(entities));
-      return { ...summary, applied: true, findings: verified.report.findings };
-    } catch (error) {
-      await replace(previous, next, details.mode).catch(() => { throw new Error('Concurrent change prevented safe rollback; inspect the source file'); });
-      throw error;
-    }
-  } finally { await lock.close(); await unlink(lockPath); }
+  await assertHead();
+  for (const [path, before] of plan.inputs) if ((await inspect(root, path)).text !== before) throw new Error(`Input changed since preview: ${path}`);
+  let findings = prospective.report.findings;
+  await transact(root, writes, async () => {
+    await assertHead();
+    for (const [path, before] of plan.inputs) if ((await inspect(root, path)).text !== (overrides.get(path) ?? before)) throw new Error(`Input changed during application: ${path}`);
+    const generated = await encodeCatalogYaml(await extractRepository(root, plan.config, configPath));
+    const destination = (await inspect(root, plan.config.output)).text;
+    if (destination === undefined || canonicalLines(destination) !== generated) throw new Error('Application catalog check failed');
+    const verified = await audit(root, config, { ...parameters, verifyCatalog: true });
+    findings = verified.report.findings;
+    if (findings.some(finding => finding.status !== 'matched')) throw new Error('Post-application strict audit failed');
+  }, assertHead);
+  return { ...summary, applied: true, findings };
 }

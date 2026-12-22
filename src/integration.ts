@@ -1,14 +1,20 @@
 import { lstat, mkdir, open, readFile, realpath, rename, unlink } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readArtifactFile } from './files.ts';
+import { canonicalLines, readArtifactFile } from './files.ts';
+import { checksum } from './audit.ts';
 
 const skill = '.agents/skills/architecture-catalog/SKILL.md';
 const guide = '.arch/MAINTENANCE.md';
 const receipt = '.arch/integration-v1.json';
 const marker = '<!-- architecture-catalog-toolkit:start -->';
 const end = '<!-- architecture-catalog-toolkit:end -->';
-const rule = `${marker}\nFor business-boundary changes, follow \`${skill}\` and \`${guide}\`. Run the local audit before finishing. Do not infer runtime traffic or publish results externally.\n${end}\n`;
+const legacyRule = `${marker}\nFor business-boundary changes, follow \`${skill}\` and \`${guide}\`. Run the local audit before finishing. Do not infer runtime traffic or publish results externally.\n${end}\n`;
+const rule = `${marker}\nFor business-boundary changes, follow \`${skill}\` and \`${guide}\`. Review \`arch bindings plan\` even when no map exists, then run the local audit. Do not infer runtime traffic or publish results externally.\n${end}\n`;
+const legacyTemplates = new Map([
+  [skill, '7547c31ceeb98d37b46781f9e42c2f2728f0b6af99914f194f71e78265150b45'],
+  [guide, '97a713a7527732c3dc501ea655e1e251942cda6dcd18f3d8e65960779d964d39'],
+]);
 
 export async function integrate(root: string, mode: 'preview' | 'install' | 'remove') {
   const rootPath = await realpath(root);
@@ -27,29 +33,36 @@ export async function integrate(root: string, mode: 'preview' | 'install' | 'rem
   const templates = await Promise.all([skill, guide].map(path => readFile(new URL(`../${path === skill ? path : 'docs/manifest/MAINTENANCE.md'}`, import.meta.url), 'utf8')));
   const agents = resolve(rootPath, 'AGENTS.md');
   const current = await read(agents);
-  const suffix = current?.endsWith(rule);
+  const newline = current?.includes('\r\n') ? '\r\n' : '\n';
+  const legacySuffix = legacyRule.replaceAll('\n', newline);
+  const legacy = current?.endsWith(legacySuffix);
+  const suffixText = legacy ? legacySuffix : rule.replaceAll('\n', newline);
+  const suffix = current?.endsWith(suffixText);
   if (current?.includes(marker) && !suffix) throw new Error('Existing integration block was edited; review manually');
   const candidates = [skill, guide].map((file, index) => ({ file, template: templates[index] }));
   const rawReceipt = await read(resolve(rootPath, receipt));
   const ownership = rawReceipt ? JSON.parse(rawReceipt) as { version: string; files: string[]; padding: string; hadAgents: boolean } : undefined;
   if (rawReceipt !== undefined && (!ownership || ownership.version !== '1' || !Array.isArray(ownership.files) || ownership.files.some(file => ![skill, guide].includes(file)) || !['', '\n', '\n\n'].includes(ownership.padding) || typeof ownership.hadAgents !== 'boolean')) throw new Error('Invalid integration receipt');
   if (Boolean(suffix) !== Boolean(ownership)) throw new Error('Integration receipt and AGENTS block disagree; review manually');
+  if (legacy && mode !== 'remove') throw new Error('Remove the previous integration before installing the updated templates');
   const planned: { path: string; old?: string; next?: string }[] = [];
   for (const { file, template } of candidates) {
     const old = await read(resolve(rootPath, file));
-    if (old !== undefined && old !== template) throw new Error(`User-owned ${file}; preserve it and integrate manually`);
+    const previous = legacy && ownership?.files.includes(file) && old !== undefined && checksum(canonicalLines(old)) === legacyTemplates.get(file);
+    if (old !== undefined && !previous && canonicalLines(old) !== canonicalLines(template)) throw new Error(`User-owned ${file}; preserve it and integrate manually`);
     if (mode === 'remove' ? old !== undefined && ownership?.files.includes(file) : old === undefined) planned.push({ path: file, old, next: mode === 'remove' ? undefined : template });
   }
   if (mode === 'remove' && suffix) {
     const old = current!;
-    const prefix = old.slice(0, -rule.length);
-    if (!prefix.endsWith(ownership!.padding)) throw new Error('Existing integration boundary was edited');
-    const next = ownership!.padding.length ? prefix.slice(0, -ownership!.padding.length) : prefix;
+    const prefix = old.slice(0, -suffixText.length);
+    const padding = ownership!.padding.replaceAll('\n', newline);
+    if (!prefix.endsWith(padding)) throw new Error('Existing integration boundary was edited');
+    const next = padding.length ? prefix.slice(0, -padding.length) : prefix;
     planned.push({ path: 'AGENTS.md', old, next: next || ownership!.hadAgents ? next : undefined }, { path: receipt, old: rawReceipt });
   } else if (mode !== 'remove' && !suffix) {
     const padding = current === undefined ? '' : current.endsWith('\n') ? '\n' : '\n\n';
     const files = planned.map(entry => entry.path);
-    planned.push({ path: 'AGENTS.md', old: current, next: `${current ?? ''}${padding}${rule}` }, { path: receipt, next: `${JSON.stringify({ version: '1', files, padding, hadAgents: current !== undefined })}\n` });
+    planned.push({ path: 'AGENTS.md', old: current, next: `${current ?? ''}${padding.replaceAll('\n', newline)}${suffixText}` }, { path: receipt, next: `${JSON.stringify({ version: '1', files, padding, hadAgents: current !== undefined })}\n` });
   }
   if (mode !== 'preview' && planned.length) {
     const lock = resolve(rootPath, '.arch-integration.lock');

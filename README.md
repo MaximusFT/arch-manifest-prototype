@@ -317,6 +317,8 @@ When a repository contains the markup or manifest, the skill instructs the agent
 3. On PR review, flag: new calls/dependencies without declarations, declarations whose code was removed, business modules without a description/owner, and constraint violations.
 4. Never invent relations: unknown targets are reported as questions, not written as facts.
 
+See the [maintenance guide](docs/manifest/MAINTENANCE.md) for client discovery without an existing binding map, committed auditing, reviewed multi-file maintenance and recovery, and resumable aggregation. Installing the integration supplies local guidance; it does not start an agent or activate CI.
+
 ## Development
 
 Requires Node.js 24+. Run from the package root:

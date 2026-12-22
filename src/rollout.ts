@@ -4,19 +4,21 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { checksum, git } from './audit.ts';
 import { mergeCatalogs, type CatalogEntity } from './catalog.ts';
-import { extractRepository } from './extract.ts';
-import { readArtifactFile } from './files.ts';
+import { collectRepositorySources, extractCatalog } from './extract.ts';
+import { canonicalLines, readArtifactFile } from './files.ts';
+import { sourceSupport } from './source-support.ts';
 import { identity } from './projection.ts';
 import { edgeId, loadSnapshot } from './snapshot.ts';
-import { encodeCatalogYaml, GENERATED_MARKER, parseConfigYaml } from './yaml.ts';
+import { encodeCatalogYaml, GENERATED_MARKER, parseCatalogYaml, parseConfigYaml } from './yaml.ts';
+import { configLocations } from './locations.ts';
 
 type Mode = 'inventory' | 'plan' | 'apply';
 type Repository = { id: string; path?: string; remote?: string; revision?: string; config?: string; mode?: Mode; archived?: boolean; catalog?: string; sha256?: string };
 type Scope = { version: '1'; roots: string[]; repositories: Repository[]; exclude: string[]; artifactDirectory: string | null; mode: Mode; batchSize?: number };
 type App = { applicationId?: string; namespace?: string; config: string; directory: string; owner?: string; system?: string; status: string; reason?: string; annotations?: boolean; entities?: number; output?: string; sha256?: string; applied?: boolean };
 type Input = { repositoryId: string; applicationId: string; namespace: string; config: string; revision: string; workingTree: boolean; file: string; sha256: string; entities: CatalogEntity[]; yaml: string; method: string };
-type Repo = { repositoryId: string; path?: string; mode: Mode; status: string; reason?: string; branch?: string; revision?: string; workingTree?: boolean; languages?: string[]; managers?: string[]; ci?: string[]; existing?: string[]; apps: App[] };
-type Options = { aggregate: boolean; repository?: string; system?: string; application?: string; partial?: boolean };
+type Repo = { repositoryId: string; path?: string; mode: Mode; status: string; reason?: string; branch?: string; revision?: string; workingTree?: boolean; languages?: string[]; sourceCoverage?: ReturnType<typeof sourceSupport>[]; managers?: string[]; ci?: string[]; existing?: string[]; apps: App[] };
+type Options = { aggregate: boolean; repository?: string; system?: string; application?: string; partial?: boolean; resume?: string; batches?: number };
 const rootUrl = new URL('../', import.meta.url);
 const validate = new Ajv().compile<Scope>(JSON.parse(await readFile(new URL('scope.schema.json', rootUrl), 'utf8')));
 const version = (JSON.parse(await readFile(new URL('package.json', rootUrl), 'utf8')) as { version: string }).version;
@@ -41,7 +43,7 @@ export async function rollout(scopePath: string, options: Options) {
   if (new Set(scope.repositories.map(repo => repo.id)).size !== scope.repositories.length) throw new Error('Duplicate repository IDs');
   if (scope.exclude.some(path => isAbsolute(path) || path.includes('\\') || path.split('/').some(segment => !segment || segment === '.' || segment === '..'))) throw new Error('Exclude paths must be relative');
   const base = dirname(scopePath);
-  const roots = scope.roots.map(path => resolve(base, path));
+  const roots = [...new Set(scope.roots.map(path => resolve(base, path)))].sort();
   const approved = [...roots, ...scope.repositories.flatMap(repo => repo.path && !repo.archived ? [resolve(base, repo.path)] : [])];
   let artifacts: string | undefined;
   if (scope.artifactDirectory) {
@@ -74,7 +76,10 @@ export async function rollout(scopePath: string, options: Options) {
       const rel = normalize(relative(root, next));
       if (rel && scope.exclude.some(value => rel === value || rel.startsWith(`${value}/`))) continue;
       if (++visited > 20000) throw new Error('Inventory exceeds 20000 directories; narrow the scope');
-      const children = await readdir(next, { withFileTypes: true });
+      const children = await readdir(next, { withFileTypes: true }).catch(error => {
+        inaccessible.push({ repositoryId: `unreadable-${checksum(normalize(relative(root, next))).slice(0, 12)}`, mode: 'inventory', status: 'inaccessible', reason: `Directory unavailable: ${normalize(relative(root, next)) || '.'} (${error.code ?? 'unknown'})`, apps: [] });
+        return [];
+      });
       if (!await visit(next, children.map(entry => entry.name))) continue;
       for (const entry of children) if (entry.isDirectory() && !entry.isSymbolicLink() && !excluded.has(entry.name) && (!entry.name.startsWith('.') || entry.name === '.github' || entry.name === '.agents')) stack.push(join(next, entry.name));
     }
@@ -84,14 +89,34 @@ export async function rollout(scopePath: string, options: Options) {
     await scan(root, root, async (path, children) => {
       if (archived.has(path)) return false;
       if (!children.includes('.git')) return true;
-      if (!discovered.has(path)) discovered.set(path, { id: `repo-${checksum(path).slice(0, 16)}`, path });
-      return false;
+      const portablePath = normalize(relative(root, path)) || basename(root);
+      if (!discovered.has(path)) discovered.set(path, { id: `repo-${checksum(portablePath).slice(0, 16)}`, path });
+      return true;
     });
   }
+  if (new Set([...discovered.values()].map(repo => repo.id)).size !== discovered.size) throw new Error('Checkout identities collide; assign distinct explicit repository IDs');
   let repos: Repo[] = inaccessible.filter(repo => !options.repository || repo.repositoryId === options.repository);
   const inputs: Input[] = [];
-  for (const [path, candidate] of [...discovered].sort((left, right) => left[1].id.localeCompare(right[1].id, 'en'))) {
-    if (options.repository && options.repository !== candidate.id) continue;
+  const pending = [...discovered].filter(([, repo]) => !options.repository || repo.id === options.repository).sort((left, right) => left[1].id.localeCompare(right[1].id, 'en'));
+  const size = scope.batchSize ?? 3;
+  const scopeIdentity = checksum(JSON.stringify({ roots, repositories: pending.map(([path, { revision: _revision, sha256: _digest, ...repo }]) => [path, repo]), exclude: [...scope.exclude].sort(), mode: scope.mode, size, repository: options.repository, system: options.system, application: options.application, partial: Boolean(options.partial) }));
+  const batchResults: { repositories: string[]; processed: number; reused: number; rejected: number }[] = [];
+  const totals = { processed: 0, reused: 0, rejected: 0 };
+  const revalidate: (() => Promise<void>)[] = [];
+  let prior: string | undefined;
+  if (options.resume) {
+    if (!artifacts || !/^run-[a-zA-Z0-9]+$/.test(options.resume)) throw new Error('Resume requires an earlier run name in the approved artifact directory');
+    const candidate = resolve(artifacts, options.resume);
+    const receipt = JSON.parse(await readArtifactFile(await checkedPath(candidate, 'checkpoint.json'), 'JSON'));
+    if (!receipt || receipt.version !== '1' || receipt.toolkitVersion !== version || receipt.scope !== scopeIdentity) throw new Error('Checkpoint scope or version differs; start a fresh aggregate');
+    prior = candidate;
+  }
+  const run = artifacts ? await mkdtemp(join(artifacts, 'run-')) : undefined;
+  if (run && options.aggregate) {
+    await mkdir(join(run, 'cache'), { mode: 0o700 });
+    await writeFile(join(run, 'checkpoint.json'), JSON.stringify({ version: '1', toolkitVersion: version, scope: scopeIdentity }), { flag: 'wx', mode: 0o600 });
+  }
+  const inspectRepository = async ([path, candidate]: [string, Repository]) => {
     const repo: Repo = { repositoryId: candidate.id, path, mode: limitMode(scope.mode, candidate.mode), status: 'new', apps: [] };
     repos.push(repo);
     try {
@@ -106,10 +131,30 @@ export async function rollout(scopePath: string, options: Options) {
       const initialStatus = await status();
       repo.workingTree = Boolean(initialStatus.trim());
       if (candidate.revision && candidate.revision !== repo.revision) throw new Error('Expected SHA does not match checkout');
+      const boundaries = new Set([...discovered.keys(), ...archived].filter(nested => nested !== path && inside(path, nested)));
+      const unverified = new Set<string>();
+      const links = (await git(path, ['ls-files', '--stage', '-z'])).split('\0').flatMap(entry => {
+        const gitlink = /^160000 [a-f0-9]+ \d\t(.+)$/.exec(entry);
+        return gitlink ? [gitlink[1]] : [];
+      });
+      const explicitlyExcluded = (directory: string) => [path, ...roots.filter(root => inside(root, path))].some(root => {
+        const name = normalize(relative(root, directory));
+        return scope.exclude.some(exclude => name === exclude || name.startsWith(`${exclude}/`));
+      });
+      for (const link of links) {
+        const child = resolve(path, link);
+        if (!inside(path, child) || child === path) throw new Error('Invalid gitlink path');
+        boundaries.add(child);
+        if (!discovered.has(child) && !archived.has(child) && !explicitlyExcluded(child)) unverified.add(normalize(relative(path, child)));
+      }
       const configurations: string[] = [];
       const existing = new Set<string>(), languages = new Set<string>(), managers = new Set<string>(), ci = new Set<string>();
       await scan(path, path, async (directory, names) => {
-        if (directory !== path && names.includes('.git')) return false;
+        if (directory !== path && (names.includes('.git') || boundaries.has(directory))) {
+          boundaries.add(directory);
+          if (!discovered.has(directory) && !archived.has(directory) && !explicitlyExcluded(directory)) unverified.add(normalize(relative(path, directory)));
+          return false;
+        }
         for (const name of names) {
           const relativePath = normalize(relative(path, join(directory, name)));
           if (configName.test(name)) configurations.push(relativePath);
@@ -121,6 +166,7 @@ export async function rollout(scopePath: string, options: Options) {
         return true;
       });
       repo.languages = [...languages].sort(); repo.managers = [...managers].sort(); repo.ci = [...ci].sort(); repo.existing = [...existing].sort();
+      repo.sourceCoverage = repo.languages.map(language => sourceSupport(`file.${language}`));
       if (!configurations.length && !candidate.config) repo.status = repo.existing.some(file => basename(file).startsWith('catalog-info')) ? 'manual-only' : repo.languages.length ? 'new' : 'unsupported';
       const outputs = new Set<string>();
       for (const file of (candidate.config ? [candidate.config] : configurations).sort()) {
@@ -130,9 +176,16 @@ export async function rollout(scopePath: string, options: Options) {
           const location = await checkedPath(path, file);
           if (!/\.ya?ml$/.test(file)) throw new Error('Expected an explicit YAML config');
           const appRoot = dirname(location);
-          const config = await parseConfigYaml(await readArtifactFile(location, 'YAML'), basename(file), async (definition, output) => {
+          if ([...boundaries].some(boundary => inside(boundary, appRoot))) throw new Error('Config belongs to a different checkout');
+          const configText = await readArtifactFile(location, 'YAML');
+          const definitions: [string, string][] = [];
+          const config = await parseConfigYaml(configText, basename(file), async (definition, output) => {
             if ([basename(file), output].includes(definition)) throw new Error('Invalid API definition path');
-            return readArtifactFile(await checkedPath(appRoot, definition), 'API definition');
+            const resolved = await checkedPath(appRoot, definition);
+            if ([...boundaries].some(boundary => inside(boundary, resolved))) throw new Error('API definition belongs to a different checkout');
+            const text = await readArtifactFile(resolved, 'API definition');
+            definitions.push([definition, checksum(text)]);
+            return text;
           });
           app.applicationId = config.application;
           app.namespace = config.namespace; app.owner = config.defaults.owner; app.system = config.defaults.system;
@@ -141,30 +194,70 @@ export async function rollout(scopePath: string, options: Options) {
           app.output = config.output;
           const output = await probe(resolve(appRoot, config.output));
           const existing = output && await readArtifactFile(await checkedPath(appRoot, config.output), 'YAML');
-          const entities = await extractRepository(appRoot, config, basename(file));
-          const generated = await encodeCatalogYaml(entities);
+          const nestedPatterns = [...boundaries].filter(boundary => inside(appRoot, boundary)).map(boundary => `${normalize(relative(appRoot, boundary))}/**`);
+          const sources = await collectRepositorySources(appRoot, { ...config, exclude: [...(config.exclude ?? []), ...nestedPatterns] }, basename(file));
+          const key = `${candidate.id}-${checksum(file).slice(0, 16)}`;
+          const fingerprint = checksum(JSON.stringify([repo.revision, checksum(configText), definitions.sort(), nestedPatterns.sort(), sources.map(source => [source.path, checksum(source.text)])]));
+          let entities: CatalogEntity[] | undefined;
+          let generated: string | undefined;
+          if (prior) {
+            const metadata = join(prior, 'cache', `${key}.json`);
+            if (await probe(metadata) || await probe(join(prior, 'cache', `${key}.yaml`))) {
+              try {
+                const cached = JSON.parse(await readArtifactFile(await checkedPath(prior, `cache/${key}.json`), 'JSON'));
+                if (!cached || cached.version !== '1' || cached.fingerprint !== fingerprint || cached.revision !== repo.revision || cached.applicationId !== config.application) throw new Error('Checkpoint metadata or inputs changed');
+                const bytes = await readArtifactFile(await checkedPath(prior, `cache/${key}.yaml`), 'YAML');
+                if (checksum(bytes) !== cached.sha256) throw new Error('Cached output changed');
+                entities = await parseCatalogYaml(bytes);
+                generated = bytes;
+                totals.reused++;
+                revalidate.push(async () => {
+                  const rebuilt = await encodeCatalogYaml(await extractCatalog(sources, config, basename(file), configLocations.get(config)));
+                  if (rebuilt !== bytes) throw new Error(`Checkpoint declaration content failed revalidation: ${candidate.id}/${file}`);
+                });
+              } catch { totals.rejected++; }
+            }
+          }
+          if (!entities || generated === undefined) {
+            entities = await extractCatalog(sources, config, basename(file), configLocations.get(config));
+            generated = await encodeCatalogYaml(entities);
+            totals.processed++;
+          }
           app.annotations = entities.some(entity => entity.spec.architecture.source.path !== basename(file));
           app.entities = entities.length;
-          app.status = existing === undefined ? 'new' : !existing.startsWith(`${GENERATED_MARKER}\n`) ? 'manual-only' : existing === generated ? 'existing-current' : 'legacy';
+          app.status = existing === undefined ? 'new' : !canonicalLines(existing).startsWith(`${GENERATED_MARKER}\n`) ? 'manual-only' : canonicalLines(existing) === generated ? 'existing-current' : 'legacy';
           if (!options.aggregate || repo.mode === 'inventory') continue;
           if (candidate.catalog && !/\.ya?ml$/.test(candidate.catalog)) throw new Error('Expected a YAML catalog artifact');
           const yaml = candidate.catalog ? await readArtifactFile(await checkedPath(path, candidate.catalog), 'YAML') : generated;
           const sha256 = checksum(yaml);
           if (candidate.catalog && (candidate.sha256 !== sha256 || yaml !== generated)) throw new Error('Provided artifact digest or declared bytes do not match this checkout');
           if ((await git(path, ['rev-parse', 'HEAD'])).trim() !== repo.revision || await status() !== initialStatus) throw new Error('Checkout changed during generation');
-          const id = `${candidate.id}-${checksum(file).slice(0, 16)}`;
+          if (run) {
+            await writeFile(join(run, 'cache', `${key}.yaml`), generated, { flag: 'wx', mode: 0o600 });
+            await writeFile(join(run, 'cache', `${key}.json`), JSON.stringify({ version: '1', fingerprint, sha256: checksum(generated), revision: repo.revision, applicationId: config.application }), { flag: 'wx', mode: 0o600 });
+          }
           app.sha256 = sha256;
-          inputs.push({ repositoryId: candidate.id, applicationId: config.application, namespace: config.namespace, config: file, revision: repo.revision, workingTree: repo.workingTree, file: `inputs/${id}.yaml`, sha256, entities, yaml, method: candidate.catalog ? 'verified-artifact' : 'extract-in-memory' });
+          inputs.push({ repositoryId: candidate.id, applicationId: config.application, namespace: config.namespace, config: file, revision: repo.revision, workingTree: repo.workingTree, file: `inputs/${key}.yaml`, sha256, entities, yaml, method: candidate.catalog ? 'verified-artifact' : 'extract-in-memory' });
           if (repo.mode === 'apply') app.reason = 'No source writes by aggregator; use explicit maintain/integration/extract in the approved checkout';
         } catch (error) { app.status = 'inaccessible'; app.reason = error instanceof Error ? error.message : 'App validation failed'; }
       }
       if (repo.apps.length) repo.status = repo.apps.some(app => app.status === 'inaccessible') ? 'inaccessible' : repo.apps.some(app => app.status === 'legacy') ? 'legacy' : repo.apps.every(app => app.status === 'existing-current') ? 'existing-current' : repo.apps.some(app => app.status === 'manual-only') ? 'manual-only' : 'new';
+      if (unverified.size) { repo.status = 'inaccessible'; repo.reason = `Unverified nested checkouts or gitlinks: ${[...unverified].sort().join(', ')}`; }
     } catch (error) { repo.status = 'inaccessible'; repo.reason = error instanceof Error ? error.message : 'Checkout inspection failed'; }
+  };
+  for (let index = 0; index < pending.length; index += size) {
+    const batch = pending.slice(index, index + size);
+    const previous = { ...totals };
+    await Promise.all(batch.map(inspectRepository));
+    const result = { repositories: batch.map(([, repo]) => repo.id), processed: totals.processed - previous.processed, reused: totals.reused - previous.reused, rejected: totals.rejected - previous.rejected };
+    batchResults.push(result);
+    if (run && options.aggregate) await writeFile(join(run, `batch-${batchResults.length}.json`), JSON.stringify(result), { flag: 'wx', mode: 0o600 });
+    if (options.batches === batchResults.length && index + size < pending.length) return { status: 'paused', run, batches: batchResults, ...totals, remainingRepositories: pending.length - index - size };
   }
-  repos = repos.sort((left, right) => left.repositoryId.localeCompare(right.repositoryId, 'en'));
-  const inventory = { version: '1', toolkitVersion: version, groups: Math.ceil(repos.length / (scope.batchSize ?? 3)), repositories: repos, coverage: { repositories: repos.length, applications: repos.reduce((sum, repo) => sum + repo.apps.length, 0), issuedInputs: inputs.length } };
-  if (!artifacts) return { ...inventory, status: 'inventory' };
-  const run = await mkdtemp(join(artifacts, 'run-'));
+  repos = [...new Set([...repos, ...inaccessible.filter(repo => !options.repository || repo.repositoryId === options.repository)])].sort((left, right) => left.repositoryId.localeCompare(right.repositoryId, 'en'));
+  inputs.sort((left, right) => left.file.localeCompare(right.file, 'en'));
+  const inventory = { version: '1', toolkitVersion: version, groups: batchResults.length, batches: batchResults, ...totals, repositories: repos, coverage: { repositories: repos.length, applications: repos.reduce((sum, repo) => sum + repo.apps.length, 0), issuedInputs: inputs.length } };
+  if (!artifacts || !run) return { ...inventory, status: 'inventory' };
   const json = (file: string, value: unknown) => writeFile(join(run, file), `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
   await json('inventory.json', inventory);
   if (!options.aggregate) return { ...inventory, run, status: 'inventory' };
@@ -180,6 +273,11 @@ export async function rollout(scopePath: string, options: Options) {
   const fail = async (reason: string) => { await json('journal.json', { status: 'failed', reason, skipped, conflicts }); return { ...inventory, run, status: 'failed', reason }; };
   if (conflicts.length) return fail('Duplicate refs; see both declaring inputs in journal.json');
   if (skipped.length && !options.partial) return fail('Incomplete input; rerun with --partial to produce an explicitly partial slice');
+  if (totals.rejected && revalidate.length) {
+    try { for (const verify of revalidate) await verify(); }
+    catch (error) { return fail(error instanceof Error ? error.message : 'Checkpoint revalidation failed'); }
+    await json('revalidation.json', { inputs: revalidate.length, reason: 'Rejected checkpoint input; rechecked all reused inputs because an affected dependency may previously have been unresolved.' });
+  }
   const selected = new Set(inputs.filter(input => options.application ? input.applicationId === options.application : options.system ? input.entities.some(entity => entity.spec.system === options.system || identity(entity) === options.system) : true));
   if (options.application) {
     const queue = [...selected];

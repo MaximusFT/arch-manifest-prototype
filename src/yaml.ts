@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { parseAllDocuments, stringify } from 'yaml';
 import { stringifyEntityRef } from '@backstage/catalog-model';
 import { validateCatalog, validateConfig, type CatalogEntity, type RepoConfig } from './catalog.ts';
-import { maxArtifactBytes, readArtifactFile } from './files.ts';
+import { canonicalLines, maxArtifactBytes, readArtifactFile } from './files.ts';
 import { configLocations, sourceLocations } from './locations.ts';
 
 export const GENERATED_MARKER = '# @arch generated catalog v0.1';
@@ -66,7 +66,7 @@ export async function writeGeneratedCatalog(path: string, text: string): Promise
     if (current.split(/\r?\n/, 1)[0] !== GENERATED_MARKER) {
       throw new Error(`Refusing to overwrite a hand-written file: ${path}`);
     }
-    if (current === text) return 'unchanged';
+    if (canonicalLines(current) === text) return 'unchanged';
     existed = true;
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;

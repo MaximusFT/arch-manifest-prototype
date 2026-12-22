@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 
 export const maxArtifactBytes = 16 * 1024 * 1024;
+export const canonicalLines = (text: string) => text.replaceAll('\r\n', '\n');
 
 export async function readArtifactFile(path: string, format: 'JSON' | 'YAML' | 'API definition'): Promise<string> {
   return (await readArtifactBytes(path, format)).toString('utf8');

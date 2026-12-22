@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
+import ts from 'typescript';
 
 const execute = promisify(execFile);
 const toolkit = new URL('../../', import.meta.url);
@@ -90,6 +91,11 @@ try {
   const inventory = await arch(['inventory', '--scope', scopeFile]);
   assert.deepEqual(inventory.coverage, { repositories: 33, applications: 34, issuedInputs: 0 });
   assert.equal(inventory.repositories.find(repo => repo.repositoryId === legacy.id).status, 'legacy');
+  const python = inventory.repositories.find(repo => repo.repositoryId === 'repo-4');
+  assert.equal(python.sourceCoverage[0].declarations, 'yaml-only');
+  assert.equal(python.sourceCoverage[0].audit, 'unsupported');
+  assert.equal(python.sourceCoverage[0].write, 'never');
+  assert.equal(python.apps[0].entities, 3);
   assert.deepEqual(await Promise.all(repos.map(repo => git(repo.path, 'status', '--porcelain'))), baselineStatus);
   assert.equal(await read(legacyFile), earlier);
 
@@ -107,10 +113,26 @@ try {
   await write(join(root, 'migration.json'), { version: '1', source: legacyCli ? 'separately supplied legacy CLI' : 'synthesized v0.1 baseline', stableRefs: ['component:rehearsal-5/app', 'resource:rehearsal/legacy-storage'], changes: migration.entities.changed.map(({ after, kind }) => ({ name: after.metadata.name, kind })) });
   assert.equal(await read(join(legacy.path, 'catalog-info.yaml')), '# Hand-maintained; keep this intact\n');
 
+  const paused = await arch(['aggregate', '--scope', scopeFile, '--batches', '2']);
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.batches.length, 2);
+  assert.equal(paused.batches.flatMap(batch => batch.repositories).length, 6);
+  await assert.rejects(read(join(artifacts, 'latest.json')), { code: 'ENOENT' });
+  const continued = await arch(['aggregate', '--scope', scopeFile, '--resume', basename(paused.run)]);
+  assert.equal(continued.included, 34);
+  assert.ok(continued.reused >= 6);
+  const damaged = (await readdir(join(paused.run, 'cache'))).find(file => file.endsWith('.yaml'));
+  await write(join(paused.run, 'cache', damaged), 'damaged checkpoint');
+  const recoveredCache = await arch(['aggregate', '--scope', scopeFile, '--resume', basename(paused.run)]);
+  assert.equal(recoveredCache.rejected, 1);
+  assert.equal(recoveredCache.reused, continued.reused - 1);
+
   const full = await arch(['aggregate', '--scope', scopeFile]);
   assert.equal(full.included, 34);
   assert.equal(full.snapshot, false);
   const fullBytes = await read(join(full.run, 'combined.yaml'));
+  assert.equal(await read(join(continued.run, 'combined.yaml')), fullBytes);
+  assert.equal(await read(join(recoveredCache.run, 'combined.yaml')), fullBytes);
   const provenance = await json(join(full.run, 'provenance.json'));
   assert.equal(provenance.entities['component:demo/discount-preview'].repositoryId, 'workspace');
   assert.equal(provenance.entities['component:demo/place-order'].repositoryId, 'core');
@@ -119,7 +141,10 @@ try {
   const sample = ['customer-search', 'customer-results', 'customer-summary', 'discount-preview', 'discount-preview', 'order-confirmation', 'order-service', 'place-order', 'place-order', 'order-notifier', 'order-notifier', 'account-sync'];
   const targets = ['api:demo/customer-api', 'resource:demo/selected-customer', 'resource:demo/selected-customer', 'resource:demo/selected-customer', 'api:demo/pricing-api', 'api:demo/order-api', 'component:demo/place-order', 'resource:demo/order-db', 'api:demo/purchase-events', 'api:demo/purchase-events', 'api:demo/sms-api', 'api:demo/external-crm-api'];
   const kinds = ['calls', 'writes', 'reads', 'reads', 'calls', 'calls', 'depends-on', 'writes', 'publishes', 'subscribes', 'calls', 'calls'];
+  const expectedCalls = ['customers.search', 'selection.write', 'selection.read', 'selection.read', 'pricing.estimate', 'orders.create', 'placeOrder', 'ports.store.write', 'ports.events.publish', null, 'sms.send', 'ports.external.upsert'];
+  const expectedRepos = ['core', 'workspace', 'workspace', 'workspace', 'core', 'core', 'core', 'core', 'core', 'core', 'integrations', 'integrations'];
   const sampled = { confirmed: 0, missing: 0, incorrect: 0, uncheckable: 0 };
+  const codeEvidence = [];
   for (const [index, name] of sample.entries()) {
     const ref = `component:demo/${name}`;
     const edge = `edge-${verifyBytes(JSON.stringify([ref, kinds[index], targets[index]]))}`;
@@ -127,12 +152,30 @@ try {
     if (!origin) { sampled.missing++; continue; }
     const repo = repos.find(entry => entry.id === origin.repositoryId);
     if (!repo) { sampled.uncheckable++; continue; }
-    const lines = (await read(join(repo.path, origin.path))).split('\n');
+    const text = await read(join(repo.path, origin.path));
+    const lines = text.split(/\r?\n/);
     const evidence = lines[origin.line - 1];
     if (!(evidence.includes(targets[index]) || evidence.includes(`@arch component ${name} `))) { sampled.incorrect++; continue; }
     sampled.confirmed++;
+    const target = provenance.entities[targets[index]];
+    const provider = repos.find(entry => entry.id === expectedRepos[index]);
+    assert.equal(target.repositoryId, provider.id, targets[index]);
+    const declaration = (await read(join(provider.path, target.path))).split(/\r?\n/).slice(target.line - 1).join('\n').split('*/', 1)[0];
+    assert.match(declaration, /^\s*\*\s+@arch (?:entity|component)\b/);
+    const localName = targets[index].split('/').at(-1);
+    assert.ok(declaration.includes(`"name": "${localName}"`) || declaration.includes(`@arch component ${localName} `), targets[index]);
+    const file = ts.createSourceFile(origin.path, text, ts.ScriptTarget.Latest, true);
+    const calls = [];
+    const visit = node => {
+      if (ts.isCallExpression(node) && node.expression.getText(file) === expectedCalls[index]) calls.push(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    assert.equal(calls.length, expectedCalls[index] === null ? 0 : 1, `${ref} -> ${targets[index]}`);
+    codeEvidence.push({ source: ref, target: targets[index], type: kinds[index], declaration: origin, provider: target, expression: expectedCalls[index], callLine: calls[0], status: calls.length ? 'confirmed-static-call' : 'uncheckable-subscription-wiring' });
   }
   assert.deepEqual(sampled, { confirmed: 12, missing: 0, incorrect: 0, uncheckable: 0 });
+  await write(join(root, 'sample-code.json'), codeEvidence);
   const sampleMilliseconds = Math.round(performance.now() - auditStarted);
   const manifest = await json(join(full.run, 'manifest.json'));
   assert.equal(manifest.inputs.length, 34);
@@ -159,7 +202,12 @@ try {
   const updatedCore = await commit(core.path, 'Update synthetic contract description');
   const updatedEntries = entries.map(entry => entry.id === core.id ? { ...entry, revision: updatedCore } : entry);
   await write(scopeFile, { ...scope, repositories: updatedEntries });
-  const refreshed = await arch(['aggregate', '--scope', scopeFile]);
+  const refreshed = await arch(['aggregate', '--scope', scopeFile, '--resume', basename(repeat.run)]);
+  assert.equal(refreshed.rejected, 1);
+  assert.equal(refreshed.reused, 33);
+  assert.equal((await json(join(refreshed.run, 'revalidation.json'))).inputs, 33);
+  const refreshedControl = await arch(['aggregate', '--scope', scopeFile]);
+  assert.equal(await read(join(refreshed.run, 'combined.yaml')), await read(join(refreshedControl.run, 'combined.yaml')));
   const refreshedManifest = await json(join(refreshed.run, 'manifest.json'));
   assert.equal(refreshedManifest.inputs.find(input => input.repositoryId === core.id).revision, updatedCore);
   assert.equal(refreshedManifest.inputs.length, 34);
@@ -227,7 +275,8 @@ try {
   const audit = ['--root', workspace.path, '--base', maintenanceBase, '--worktree'];
   const finding = await arch(['audit', ...audit, '--strict'], 1);
   assert.ok(finding.findings.some(entry => entry.field === 'tier' && entry.status === 'stale'));
-  assert.equal((await arch(['maintain', ...audit, '--apply', '--expected', maintenanceBase])).applied, true);
+  const fieldPlan = await arch(['maintain', ...audit]);
+  assert.equal((await arch(['maintain', ...audit, '--apply', '--expected', maintenanceBase, '--plan', fieldPlan.planId])).applied, true);
   await arch(['check', '--root', workspace.path]);
   await arch(['audit', ...audit, '--strict']);
   const updateMilliseconds = Math.round(performance.now() - updateStarted);
@@ -241,7 +290,8 @@ try {
   const dependencyAudit = ['--root', workspace.path, '--base', after, '--worktree'];
   const dependency = await arch(['audit', ...dependencyAudit, '--strict'], 1);
   assert.ok(dependency.findings.some(entry => entry.kind === 'missing-relation' && entry.target === 'resource:demo/basket-store'));
-  assert.equal((await arch(['maintain', ...dependencyAudit, '--apply', '--expected', after])).applied, true);
+  const dependencyPlan = await arch(['maintain', ...dependencyAudit]);
+  assert.equal((await arch(['maintain', ...dependencyAudit, '--apply', '--expected', after, '--plan', dependencyPlan.planId])).applied, true);
   await arch(['check', '--root', workspace.path]);
   await arch(['audit', ...dependencyAudit, '--strict']);
   const dependencyMilliseconds = Math.round(performance.now() - dependencyStart);
@@ -251,9 +301,10 @@ try {
   await git(workspace.path, 'restore', '--source', maintenanceBase, '--', 'src/customer-results.ts', 'arch.catalog.yaml');
   await arch(['check', '--root', workspace.path]);
 
-  const result = { version: '1', classification: 'synthetic only', repositories: 33, applications: 34, inputs: 34, combinedSha256: verifyBytes(fullBytes), sampled, legacy: legacyCli ? 'separately supplied legacy CLI' : 'synthesized v0.1 baseline', toolMilliseconds: { sample: sampleMilliseconds, maintenance: updateMilliseconds, dependency: dependencyMilliseconds }, checks: {
+  const result = { version: '1', classification: 'synthetic only', repositories: 33, applications: 34, inputs: 34, combinedSha256: verifyBytes(fullBytes), sampled, sampledCode: { confirmed: codeEvidence.filter(entry => entry.callLine).length, uncheckable: codeEvidence.filter(entry => !entry.callLine).length }, legacy: legacyCli ? 'separately supplied legacy CLI' : 'synthesized v0.1 baseline', toolMilliseconds: { sample: sampleMilliseconds, maintenance: updateMilliseconds, dependency: dependencyMilliseconds }, checks: {
     emptyScope: true, existingAndManual: true, maintenance: true, committedAudit: true, localCiAdapter: true, rollbackAndReinstall: true,
     fullAndSlice: true, stableOrder: true, missingAndArchived: true, duplicate: true, invalidDigest: true, wrongRevision: true, latestPreserved: true, contractUpdate: true, aggregateLimit: true,
+    resumedBatches: paused.batches.length, reusedInputs: continued.reused, corruptCacheRefused: recoveredCache.rejected,
   }, full: full.run, slice: slice.run };
   await write(join(root, 'rehearsal.json'), result);
   console.log(JSON.stringify({ ...result, root }, null, 2));

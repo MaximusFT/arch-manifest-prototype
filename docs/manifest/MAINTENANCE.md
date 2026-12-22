@@ -6,14 +6,17 @@ For an approved maintenance task, run the following with full Git SHAs. Treat th
 
 ```sh
 arch check --root <repo>
+arch bindings plan --root <repo> --base <base-sha> --worktree --json
 arch audit --root <repo> --base <base-sha> --worktree --json
 arch maintain --root <repo> --base <base-sha> --worktree
-arch maintain --root <repo> --base <base-sha> --worktree --apply --expected <checkout-head-sha>
+arch maintain --root <repo> --base <base-sha> --worktree --apply --expected <checkout-head-sha> --plan <planId>
 arch check --root <repo>
 arch audit --root <repo> --base <base-sha> --worktree --strict
 ```
 
-The last `maintain` form is optional, requires one explicitly managed source file, checks the original bytes and HEAD, and skips ambiguous findings. Review syntax, owners and source evidence, compare the baseline and new generated files using `arch diff`, then run the approved application tests. For findings that remain, an authorized agent or person reads only the cited source and edits the declarations, not product code. Never automatically remove the last dependency, select an ambiguous provider, or invent an owner or retention policy. No autonomous model invocation is bundled.
+Apply is optional and requires separate authorization. Review the preview's `planId`, input digests, findings and outputs; do not apply a blocked plan. The transaction is limited to one application, checks HEAD and original bytes, validates prospective outputs before replacing inputs, and can write multiple managed sources, the bindings and the catalog. Review the resulting diff and run the application's tests. If an interrupted transaction blocks a new apply, use `arch maintain recover --root <repo>` after the original process has exited. Recovery restores only files that still match that transaction's own writes; resolve any concurrent edits manually. This is not an OS-atomic multi-file operation.
+
+An authorized agent or maintainer can inspect remaining findings without editing product code. Never automatically remove the last dependency, choose an ambiguous provider, or invent an owner or retention policy. No autonomous model invocation is bundled. `arch integration install` installs the opt-in task guidance; `arch integration remove` disables it without changing business code or starting/stopping a CI job. When upgrading an earlier unmodified integration, remove it before installing the new one.
 
 Bindings live in `arch.bindings.json` (override with `--bindings`). Example:
 
@@ -21,17 +24,51 @@ Bindings live in `arch.bindings.json` (override with `--bindings`). Example:
 {"version":"1","managed":["component:shop/item"],"bindings":[{"module":"src/clients.ts","export":"catalog","member":"item","type":"calls","ref":"api:shop/catalog","operation":"GetItem","responseType":"Item","selectArgument":0}]}
 ```
 
-Each binding identifies a local module, named export and method. State bindings use `reads` or `writes` and a full Resource ref. Support is limited to static calls to named imports (including aliases), literal selections, direct property chains and object destructuring. Wrappers, whole-result escapes and dynamic keys need review. Unsupported source languages use YAML without AST coverage. For two committed snapshots use `--head <full-sha>` instead of `--worktree`; fetch necessary history through the approved tooling before audit, never fallback to a guessed base. For monorepos use the app root and its config/map.
+Start discovery without a map. An owner approves the local client-to-contract sources and explicitly managed component refs once in `arch.client-sources.json`:
+
+```json
+{"version":"1","managed":["component:shop/item"],"sources":[{"module":"src/clients.ts","contract":"api/catalog.yaml","format":"adapter"}]}
+```
+
+The OpenAPI 3.x file declares `x-arch-ref: api:shop/catalog`. Discovery verifies the exact HTTP method and path against the operation within that document. Supported shapes are exported object methods with an explicit `@archEndpoint GET /items` tag (`adapter`) and the static service method returning `__request(..., { method, url })` shape of `openapi-typescript-codegen`. Discovery does not run generators, resolve remote schemas, inspect runtime traffic, or infer which contract is intended by name. `bindings plan` reports new, unchanged, changed, orphaned, conflicting and unsupported evidence. Review the file, line, contract pointer, fingerprint and callers. Resolve ambiguity by narrowing the versioned registry or updating a reviewed manual binding; rerun the plan. Existing v1 bindings and manual state bindings remain supported.
+
+TS/JS source support includes static named aliases, default and namespace imports, and verifiable local named re-exports. Literal selections, property chains, object destructuring and simple typed array projections can supply response paths. Wrappers, escaping values, dynamic keys and unowned calls need review. Inventory reports language capabilities: TS/JS has comment extraction, static client evidence, AST audit and managed annotation writes; other languages can use YAML entities without those source capabilities. To extend coverage, first inventory the approved scope, choose a representative stack and collect reproducible fixtures with known declarations, call sites and contract edges before implementing an adapter.
+
+For two committed snapshots use `--head <full-sha>` instead of `--worktree`. Each committed side reads its config, definitions, registry, bindings and sources from that Git tree. For a monorepo use the current app root with `--root`; `--config` selects its relative YAML config and `--bindings` selects the same relative map path on both sides. For a move, use the app's former Git-relative directory with `--base-app` (`.` for the former Git root) and, if renamed, `--base-config` relative to that directory. Worktree mode reads only the current side from disk. Obtain full history through approved tooling; do not substitute a guessed base.
+
+To format a long message, start a comment tag with `@arch response {` or `@arch request {`, continue with JSON inside the same comment, and put `@arch end` on the next comment line after the closing brace. Existing one-line JSON remains supported.
+
+For example, the Cedar basket submission in `examples/crm-source/workspace/src/order-confirmation.ts` can change this request without changing its operation, field names or response:
+
+```ts
+ * @arch request {"type":"OrderDraft","format":"JSON","selectedFields":["customerId","items"]}
+```
+
+```ts
+ * @arch request {
+ *   "type": "OrderDraft",
+ *   "format": "JSON",
+ *   "selectedFields": ["customerId", "items"]
+ * }
+ * @arch end
+```
 
 ## CI template (detection without automatic correction)
 
 Use a read-only CI job with a preinstalled trusted CLI. Pin review inputs and keep logs in the approved boundary. Run this sequence in the exact head checkout, with the validated base/head selected by the CI platform rather than change-controlled shell text. Do not run on a privileged pull-request-target context. Start without `--strict` for known legacy debt; triage findings by stable keys rather than a global count.
 
 ```sh
-arch check --root "$APP_ROOT"
-arch audit --root "$APP_ROOT" --base "$BASE_SHA" --head "$HEAD_SHA" --json
+arch audit --root "$APP_ROOT" --base "$BASE_SHA" --head "$HEAD_SHA" --verify-catalog --json
 ```
 
 For uncommitted outputs, run `extract` twice in a disposable job checkout and compare content, then compare with the trusted base catalog. Include source, contracts, bindings and config changes in the trigger. Keep the last good aggregate on failure. A template is not an activated CI job or proof of agent installation on a particular platform.
 
-The packaged `examples/rollout/ci-check.mjs` runs the committed-catalog sequence, checks that the local checkout HEAD equals `--head`, and preserves failure from either check. The synthetic rehearsal runs it in a fresh local Git checkout. Run it with `node <installed-toolkit>/examples/rollout/ci-check.mjs --root <app> --base <sha> --head <sha> [--strict]` using the trusted package path. No hosted CI or autonomous model is configured by installing the integration.
+The packaged `examples/rollout/ci-check.mjs` also requires the local checkout HEAD to equal `--head`; it checks catalog freshness and audit evidence from Git objects, even when no bindings file exists. Run it with `node <installed-toolkit>/examples/rollout/ci-check.mjs --root <app> --base <sha> --head <sha> [--strict]` using the trusted package path. No hosted CI or autonomous model is configured by installing the integration.
+
+## Inventory and batch rehearsal
+
+Use an explicit scope and a private artifact directory outside the sources. Nested Git roots are accounted for separately; their files do not count as parent declarations. An unknown Git boundary prevents a full aggregate. Explicit repository IDs disambiguate checkouts with identical relative identities. A portable index uses relative paths and repository IDs, not checkout locations.
+
+Use `arch aggregate --scope <scope.json> --batches 2` to stop after two groups. Run `arch aggregate --scope <scope.json> --resume <run-id>` to continue from that checkpoint. The scope, application/system slice and other aggregation options must match. Changed revisions or fingerprints and corrupted cache bytes are rejected and rebuilt. An invalidated input also prompts conservative verification of reused declarations, including potentially unresolved consumers. Only a complete aggregate can replace `latest.json`.
+
+From a toolkit checkout on Node 24+, run `npm run test:remediation` and `npm run rehearse:manifest` for the focused regression suite and 33-repository rehearsal. In PowerShell, use `npm.cmd run test:remediation` and `npm.cmd run rehearse:manifest` if script execution policy blocks `npm.ps1`; inspect `git config --show-origin --get core.autocrlf` without changing the global setting.

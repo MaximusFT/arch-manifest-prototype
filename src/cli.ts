@@ -4,12 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { audit } from './audit.ts';
 import { maintain } from './maintenance.ts';
+import { recoverMaintenance } from './maintenance-transaction.ts';
 import { integrate } from './integration.ts';
 import { diffCatalogs, mergeCatalogs } from './catalog.ts';
 import { analyzeDrift } from './drift.ts';
 import { catalogToMarkdown } from './explore.ts';
 import { extractRepository } from './extract.ts';
-import { readArtifactFile } from './files.ts';
+import { canonicalLines, readArtifactFile } from './files.ts';
 import { initializeRepository } from './init.ts';
 import { rollout } from './rollout.ts';
 import { catalogToMermaid } from './graph.ts';
@@ -25,10 +26,13 @@ const usage = `Usage: arch <command> [options]
   extract --root <repo> [--config arch.config.yaml]
   check   --root <repo> [--config arch.config.yaml]
   audit   --root <repo> --base <sha> (--head <sha> | --worktree) [--bindings <file.json>] [--strict] [--json]
-  maintain --root <repo> --base <sha> --worktree [--bindings <file.json>] [--apply --expected <sha>]
+      [--config <file.yaml>] [--base-app <git-relative-directory>] [--base-config <file.yaml>] [--verify-catalog]
+  bindings plan --root <repo> --base <sha> (--head <sha> | --worktree) [--json]
+  maintain --root <repo> --base <sha> --worktree [--bindings <file.json>] [--apply --expected <sha> --plan <id>]
+  maintain recover --root <repo>
   integration <preview|install|remove> --root <repo>
   inventory --scope <file.json> [--repository <id>]
-  aggregate --scope <file.json> [--repository <id> | --system <ref> | --slice <application-ref>] [--partial]
+  aggregate --scope <file.json> [--repository <id> | --system <ref> | --slice <application-ref>] [--partial] [--batches <n>] [--resume <run-id>]
   diff    <before.yaml> <after.yaml> [--root <directory>]
   drift   <catalog.yaml>... --evidence <file.json> [--root <directory>]
   merge   <catalog.yaml>... [--root <directory>] [--output <file.yaml>]
@@ -38,7 +42,7 @@ const usage = `Usage: arch <command> [options]
   query   --snapshot <snapshot.json> --tool <name> [--args <json>] [--root <directory>]
   mcp     --snapshot <snapshot.json> [--root <directory>]
 
-Exit codes: 0 success; 1 stale catalog (check); 2 invalid input or operation.
+Exit codes: 0 success; 1 stale catalog or unresolved strict audit; 2 invalid input or operation.
 merge writes YAML to stdout unless --output is specified. diff and drift write JSON.
 graph writes Mermaid; explore writes navigable Markdown to stdout.
 init creates config only and never changes source code.
@@ -71,7 +75,11 @@ export async function runCli(args: string[], output: ConsoleOutput = {
         namespace: { type: 'string' }, application: { type: 'string' }, system: { type: 'string' }, owner: { type: 'string' },
         base: { type: 'string' }, head: { type: 'string' }, worktree: { type: 'boolean' }, bindings: { type: 'string' }, strict: { type: 'boolean' }, json: { type: 'boolean' },
         apply: { type: 'boolean' }, expected: { type: 'string' },
+        plan: { type: 'string' },
+        'base-app': { type: 'string' }, 'base-config': { type: 'string' },
+        'verify-catalog': { type: 'boolean' },
         scope: { type: 'string' }, repository: { type: 'string' }, slice: { type: 'string' }, partial: { type: 'boolean' },
+        resume: { type: 'string' }, batches: { type: 'string' },
       },
     });
     if (values.help || !positionals.length) {
@@ -79,7 +87,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       return 0;
     }
     const [command, ...files] = positionals;
-    if (!['init', 'extract', 'check', 'audit', 'maintain', 'integration', 'inventory', 'aggregate', 'diff', 'drift', 'merge', 'graph', 'explore', 'view', 'query', 'mcp'].includes(command)) throw new Error(`Unknown command: ${command}`);
+    if (!['init', 'extract', 'check', 'audit', 'bindings', 'maintain', 'integration', 'inventory', 'aggregate', 'diff', 'drift', 'merge', 'graph', 'explore', 'view', 'query', 'mcp'].includes(command)) throw new Error(`Unknown command: ${command}`);
     if (values.snapshot !== undefined && (!['view', 'query', 'mcp'].includes(command) || files.length || !values.snapshot)) throw new Error('--snapshot replaces catalog files for view, query or mcp');
     if (values.webmcp && (command !== 'view' || !values.snapshot)) throw new Error('--webmcp requires view with --snapshot');
     if (values.preview !== undefined && (command !== 'view' || !values.snapshot || !values.preview)) throw new Error('--preview requires view with --snapshot');
@@ -88,15 +96,22 @@ export async function runCli(args: string[], output: ConsoleOutput = {
     if (values.port !== undefined && (command !== 'view' || !/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535)) {
       throw new Error('--port is only valid for view and must be an integer from 0 to 65535');
     }
-    if (values.config && !['extract', 'check', 'audit', 'maintain'].includes(command)) throw new Error('--config is only valid for extract/check/audit/maintain');
+    if (values.config && !['extract', 'check', 'audit', 'bindings', 'maintain'].includes(command)) throw new Error('--config is only valid for extract/check/audit/bindings/maintain');
+    if (!['audit', 'bindings'].includes(command) && (values['base-app'] !== undefined || values['base-config'] !== undefined)) throw new Error('--base-app and --base-config require audit or bindings plan');
     if (values.output && command !== 'merge') throw new Error('--output is only valid for merge; extract uses config.output');
     if (!['init', 'aggregate'].includes(command) && [values.namespace, values.application, values.system, values.owner].some(value => value !== undefined)) {
       throw new Error('--namespace/--application/--system/--owner are only valid for init');
     }
     const root = await realpath(values.root ?? process.cwd());
+    if (command === 'maintain' && files.length === 1 && files[0] === 'recover') {
+      output.stdout(`${JSON.stringify(await recoverMaintenance(root), null, 2)}\n`);
+      return 0;
+    }
     if (command === 'inventory' || command === 'aggregate') {
       if (!values.scope || files.length) throw new Error(`${command} requires --scope without positional files`);
-      const result = await rollout(resolve(root, values.scope), { aggregate: command === 'aggregate', repository: values.repository, system: values.system, application: values.slice, partial: values.partial });
+      if (values.batches !== undefined && !/^[1-9]\d{0,3}$/.test(values.batches)) throw new Error('--batches requires a positive batch count');
+      if (command === 'inventory' && (values.resume || values.batches)) throw new Error('--resume and --batches require aggregate');
+      const result = await rollout(resolve(root, values.scope), { aggregate: command === 'aggregate', repository: values.repository, system: values.system, application: values.slice, partial: values.partial, resume: values.resume, batches: values.batches ? Number(values.batches) : undefined });
       output.stdout(`${JSON.stringify(result, null, 2)}\n`);
       return result.status === 'failed' ? 2 : 0;
     }
@@ -134,7 +149,14 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       output.stdout(`created: arch.config.yaml\nAdd @arch component ${config.application.split('/').at(-1)} <type> -- <description> at the application entry point, then run extract.\n`);
       return 0;
     }
-    if (['extract', 'check', 'audit', 'maintain'].includes(command)) {
+    if (command === 'audit' || command === 'bindings') {
+      if (!values.base || (command === 'audit' ? files.length : files.length !== 1 || files[0] !== 'plan')) throw new Error('Expected audit or bindings plan with --base');
+      const { report } = await audit(root, undefined, { ...values, base: values.base, baseApp: values['base-app'], baseConfig: values['base-config'], verifyCatalog: values['verify-catalog'] });
+      output.stdout(`${JSON.stringify(report, null, 2)}\n`);
+      const staleCatalog = report.findings.some(finding => finding.kind === 'catalog-freshness');
+      return staleCatalog || (values.strict && report.findings.some(finding => finding.status !== 'matched')) ? 1 : 0;
+    }
+    if (['extract', 'check', 'maintain'].includes(command)) {
       if (files.length) throw new Error(`${command} does not accept positional files`);
       const configLocation = await configFile(root, values.config ?? 'arch.config.yaml');
       const config = await parseConfigYaml(await readYamlFile(configLocation.path), configLocation.source, async (file, outputFile) => {
@@ -146,11 +168,11 @@ export async function runCli(args: string[], output: ConsoleOutput = {
       });
       const destination = resolve(root, config.output);
       if (destination === configLocation.path) throw new Error('Generated output cannot replace the configuration');
-      if (command === 'audit' || command === 'maintain') {
+      if (command === 'maintain') {
         if (!values.base) throw new Error(`${command} requires --base`);
-        if (command === 'maintain' && (!values.worktree || values.head || (values.apply && !values.expected))) throw new Error('maintain requires --worktree and --apply requires --expected');
+        if (!values.worktree || values.head || (values.apply && (!values.expected || !values.plan))) throw new Error('maintain requires --worktree and --apply requires --expected and --plan');
         const options = { ...values, base: values.base };
-        const result = command === 'audit' ? (await audit(root, config, options)).report : await maintain(root, config, configLocation.source, options);
+        const result = await maintain(root, config, configLocation.source, options);
         output.stdout(`${JSON.stringify(result, null, 2)}\n`);
         return values.strict && result.findings.some(finding => finding.status !== 'matched') ? 1 : 0;
       }
@@ -171,7 +193,7 @@ export async function runCli(args: string[], output: ConsoleOutput = {
         }
         throw error;
       }
-      if (actual !== text) {
+      if (canonicalLines(actual) !== text) {
         output.stderr(`Stale generated catalog: ${config.output}. Run extract.\n`);
         return 1;
       }

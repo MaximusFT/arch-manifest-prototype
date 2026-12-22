@@ -6,6 +6,7 @@ import { parseEntityRef, stringifyEntityRef } from '@backstage/catalog-model';
 import { parseDocument } from 'yaml';
 import { mergeCatalogs, validateConfig, type CatalogEntity, type RepoConfig } from './catalog.ts';
 import { anchorNested, configLocations, sourceLocations, type Locate } from './locations.ts';
+import { scriptPattern } from './source-support.ts';
 
 export type SourceInput = { path: string; text: string };
 type Tag = { verb: string; arguments: string[]; description?: string; line: number; payload?: string };
@@ -79,7 +80,7 @@ function tags(source: ts.SourceFile, range: Comment): Tag[] {
       if (structured) {
         const [, verb, payload = ''] = structured;
         const entry = { verb, arguments: [], line, payload };
-        if (verb === 'entity' && block && (!payload || !payload.trimEnd().endsWith('}'))) entity = entry;
+        if (['entity', 'request', 'response'].includes(verb) && block && (!payload || !payload.trimEnd().endsWith('}'))) entity = entry;
         else result.push(entry);
       } else {
         const separator = content.indexOf(' -- ');
@@ -95,7 +96,7 @@ function tags(source: ts.SourceFile, range: Comment): Tag[] {
     if (source.text.slice(offset, offset + 2) === '\r\n') offset += 2;
     else if (/[\r\n]/.test(source.text[offset] ?? '')) offset += 1;
   }
-  if (entity) fail(source.fileName, entity.line, 'Multiline entity requires @arch end in the same comment');
+  if (entity) fail(source.fileName, entity.line, `Invalid ${entity.verb}: multiline JSON requires @arch end in the same comment`);
   return result;
 }
 
@@ -149,7 +150,7 @@ function nativeEntity(native: unknown, config: RepoConfig, source: { path: strin
 }
 
 export function extractFile(input: SourceInput, config: RepoConfig): CatalogEntity[] {
-  const extension = /\.(tsx|jsx|ts|js|mts|cts|mjs|cjs)$/i.exec(input.path)?.[1]?.toLowerCase();
+  const extension = scriptPattern.exec(input.path)?.[1]?.toLowerCase();
   if (!extension) throw new Error(`Unsupported source language: ${input.path}`);
   const scriptKind = extension === 'tsx' ? ts.ScriptKind.TSX : extension === 'jsx' ? ts.ScriptKind.JSX :
     ['js', 'mjs', 'cjs'].includes(extension) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
@@ -319,6 +320,10 @@ export async function extractCatalog(inputs: readonly SourceInput[], configurati
 
 export async function extractRepository(root: string, configuration: unknown, configPath = 'arch.config.yaml'): Promise<CatalogEntity[]> {
   const config = await validateConfig(configuration);
+  return extractCatalog(await collectRepositorySources(root, config, configPath), config, configPath, configLocations.get(configuration as RepoConfig));
+}
+
+export async function collectRepositorySources(root: string, config: RepoConfig, configPath: string): Promise<SourceInput[]> {
   const directory = await realpath(root);
   if (!(await lstat(directory)).isDirectory()) throw new Error('Repository root must be a directory');
   const inputs: SourceInput[] = [];
@@ -328,7 +333,7 @@ export async function extractRepository(root: string, configuration: unknown, co
     config.output, configPath, ...(config.exclude ?? []),
   ];
   for await (const path of glob(config.include, { cwd: directory, exclude })) {
-    if (selected.has(path) || !/\.(tsx|jsx|ts|js|mts|cts|mjs|cjs)$/i.test(path)) continue;
+    if (selected.has(path) || !scriptPattern.test(path)) continue;
     selected.add(path);
     const candidate = resolve(directory, path);
     const details = await lstat(candidate);
@@ -351,5 +356,5 @@ export async function extractRepository(root: string, configuration: unknown, co
       await handle.close();
     }
   }
-  return extractCatalog(inputs.sort((left, right) => left.path.localeCompare(right.path, 'en')), config, configPath, configLocations.get(configuration as RepoConfig));
+  return inputs.sort((left, right) => left.path.localeCompare(right.path, 'en'));
 }
