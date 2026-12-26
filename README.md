@@ -26,7 +26,7 @@ npm run demo
 
 The demo creates a fresh `.demo/commerce-*` directory with three extracted catalogs, `combined.yaml`, `architecture.mmd`, and `arch.drift.json`. The report compares the combined catalog with the bundled synthetic evidence.
 
-For a separate static GitHub Pages-ready example, run `npm run demo:crm`. [Cedar CRM: setup and walkthrough](examples/crm/README.md) covers three fictional repositories, API exchanges, component usage, storage, policies, and external integrations. It opens its combined YAML automatically and lets visitors replace it locally.
+For the public-style Cedar walkthrough, run `npm run demo:crm:source -- --output .demo/pages` with a fresh output path. Serve only `.demo/pages/site` on loopback. [Cedar CRM: setup and walkthrough](examples/crm/README.md) covers the guided tour, illustrative UI, field Impact and source evidence. The expected Pages URL is [maximusft.github.io/arch-manifest-prototype](https://maximusft.github.io/arch-manifest-prototype/); publication is not confirmed. In **Settings → Pages → Source**, select **GitHub Actions**. Only a verified `main` build can deploy. Use **Run workflow** on `main` to repeat a deployment, or revert to a verified revision with a normal commit to roll back. `npm run demo:crm` still builds the reference catalog without the guided materials.
 
 Run `npm run demo:crm:source` to build the same declared model from the three independent [TS fixture projects](examples/crm-source/README.md). `noSystem` explicitly omits the configured system default; `nativeDependsOn` emits only the native Backstage property. Existing `dependsOn` still emits both forms.
 
