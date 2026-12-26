@@ -3,6 +3,7 @@ import { registerTools } from './webmcp.js';
 import { frontendRoot, frontendRoots, frontendTree, layerOf, pageBlocks, projectFrontend } from './frontend.js';
 import { distanceFrom, fingerprint, readLocal, readSiteFile, searchCatalog, searchIndex, validateJourneys, viewStore } from './research.js';
 import { analysisPanel } from './analysis-panel.js';
+import { renderOverview, renderPresentation, renderMockup, renderSourceStory } from './demo.js';
 
 const get = id => document.getElementById(id);
 const svg = get('graph');
@@ -47,9 +48,27 @@ let searchLimit = 120;
 let filters = {};
 let researchOpen = false;
 let viewsOpen = false;
+let demo;
+let overview = false;
+let present = false;
+let technical = false;
+let presentationMove;
+let exploredCamera;
+let mockup = false;
+let sourceStory;
+let demoQuestion;
+let loadingDemo = false;
+const currentMockup = () => activeDemo() && demo.previews.find(item => item.page === (scenario?.scope ?? pageRef));
+const activeDemo = () => demo && !model?.localImport && model?.catalogId === demo.catalogId && !new URLSearchParams(location.search).has('manifest');
+const demoHome = () => activeDemo() && (!location.hash || new URLSearchParams(location.hash.slice(1)).has('overview'));
+function navigateDemo(route) {
+  history.pushState(null, '', `${location.pathname}${location.search}#${new URLSearchParams(route)}`);
+  currentLocation();
+  (overview ? get('demo-overview').querySelector('h2') : get('view-title'))?.focus();
+}
 const filterKeys = ['system', 'owner', 'area', 'entity', 'edgeType', 'infra', 'direction', 'depth'];
 const analysis = analysisPanel({ html, button, detail, model: () => model, refresh() {
-  storeLocation(false);
+  if (!loadingDemo || model.localImport) storeLocation(false);
   render();
 }, navigation: openAnalysisDeclaration });
 
@@ -62,6 +81,8 @@ function openAnalysisDeclaration(ref, edge) {
 }
 
 function openAnalysis(next, subject) {
+  sourceStory = undefined;
+  demoQuestion = undefined;
   rememberPosition();
   if (next === 'impact') {
     storeLocation(true);
@@ -154,6 +175,7 @@ function button(text, action, style = 'text-button') {
 }
 
 const nameOf = ref => nodes.get(ref)?.name ?? ref.split('/').at(-1);
+const displayName = name => activeDemo() ? name.split('-').map(word => ({ api: 'API', crm: 'CRM', sms: 'SMS', db: 'DB', ui: 'UI' })[word] ?? word.charAt(0).toUpperCase() + word.slice(1)).join(' ') : name;
 const isComponent = ref => nodes.get(ref)?.kind === 'Component';
 const isResource = ref => typeof ref === 'string' && ref.startsWith('resource:') && (nodes.has(ref) || edgesByRef.has(ref));
 const isMissing = ref => !nodes.has(ref);
@@ -168,13 +190,41 @@ function nodeTone(ref) {
   if (node.kind === 'Resource') return ['state', 'store'].includes(node.type) ? 'state' : 'resource';
   return ['website', 'microfrontend', 'page', 'module', 'library', 'service'].includes(node.type) ? node.type : 'component';
 }
+const entityMarks = {
+  website: 'M1 2h10v8H1zM1 4.5h10',
+  microfrontend: 'M1 1h10v10H1zM5 1v10M5 6h6',
+  page: 'M2.5 1h5l2 2v8h-7zM7.5 1v2h2',
+  module: 'M6 1l5 3v4l-5 3-5-3V4zM1 4l5 3 5-3M6 7v4',
+  library: 'M1 10V2h2v8m2 0V2h2v8m2 0V2h2v8',
+  state: 'M1 4h3l2-3 2 3h3v5H1z',
+  api: 'M4 2L1 6l3 4m4-8l3 4-3 4',
+  event: 'M7 1L2 7h4l-1 4 5-6H6z',
+  service: 'M1 2h10v3H1zM1 7h10v3H1zM3 3.5h.5M3 8.5h.5',
+  resource: 'M1.5 3c0-2.5 9-2.5 9 0s-9 2.5-9 0zM1.5 3v6c0 2.5 9 2.5 9 0V3M1.5 6c0 2.5 9 2.5 9 0',
+  external: 'M5 2H2v8h8V7M7 2h3v3M10 2L5 7',
+  unresolved: 'M6 1l5 5-5 5-5-5zM6 3.5v2.75m0 1.75v.2',
+  component: 'M1 1h10v10H1z',
+};
+function entityMark(tone, position = {}) {
+  const icon = shape('svg', { class: 'symbol', 'aria-hidden': 'true', 'data-tone': tone, width: 11, height: 11, viewBox: '0 0 12 12', ...position });
+  icon.append(shape('path', { d: entityMarks[tone] }));
+  return icon;
+}
 const scopeEdges = local => [...new Set([...local].flatMap(ref => edgesByRef.get(ref) ?? []))]
   .filter(edge => edge.type !== 'part-of' || (local.has(edge.source) && local.has(edge.target)));
 
 function scopeData() {
   if (usageRef && isResource(usageRef)) return projectStorage(usageRef, edgesByRef);
   if (usageRef) return projectUsage(usageRef, edgesByRef);
-  if (scenario) return journeyFrame(scenario.steps, journeyStep, edgesById);
+  if (scenario) {
+    const authored = activeDemo() && demo.presentation.journey === scenario.id ? demo.presentation.groups.at(-1) : undefined;
+    if (authored?.steps.includes(journeyStep + 1)) {
+      const ids = [authored.steps[0] - 2, ...authored.steps.map(step => step - 1)];
+      const edges = ids.map(index => scenario.steps[index].edge).map(edge => edgesById.get(edge.id));
+      return { edges, sink: edges.find(edge => edge.type === 'publishes')?.target, members: [...new Set(edges.flatMap(edge => [edge.source, edge.target]))] };
+    }
+    return journeyFrame(scenario.steps, journeyStep, edgesById);
+  }
   if (mode === 'frontend') return frontendData();
   if (!scope) return { members: model.roots, edges: model.overview };
   const local = new Set([scope, ...nodes.get(scope).children]);
@@ -185,9 +235,13 @@ function scopeData() {
 function currentLocation() {
   closeStep();
   if (analysis.mode) analysis.reset();
+  overview = Boolean(demoHome());
   let query = new URLSearchParams(location.hash.slice(1));
   const differentCatalog = query.has('catalog') && query.get('catalog') !== model.catalogId;
   if (differentCatalog) query = new URLSearchParams();
+  sourceStory = activeDemo() && demo.stories.find(item => item.id === query.get('source-story'));
+  const question = query.get('question');
+  demoQuestion = activeDemo() && question !== null && demo.questions[Number(question)]?.answer ? question : undefined;
   const requested = query.get('scope');
   scope = requested && isComponent(requested) ? requested : null;
   const usage = query.get('usage');
@@ -214,13 +268,19 @@ function currentLocation() {
   focusedOperation = query.get('op');
   const journey = query.get('journey');
   scenario = journeys.find(entry => entry.id === journey) ?? null;
+  present = Boolean(scenario && activeDemo() && query.get('present') === '1');
+  technical = query.get('level') === 'technical';
+  mockup = Boolean(activeDemo() && query.get('preview') === 'ui');
   journeyStep = Number(query.get('step') ?? 0);
   const invalidStep = scenario && (!Number.isInteger(journeyStep) || journeyStep < 0 || journeyStep >= scenario.steps.length);
   locationNotice = (requested && !scope) || (candidate && !nodes.has(candidate) && !edgesByRef.has(candidate)) || (query.has('edge') && !relation) || (journey && (!scenario || invalidStep)) || (root && !clientRoot) || (page && !pageRef)
     ? 'Some selections are unavailable. Open the matching manifest or return to Architecture.' : '';
   if (invalidStep) journeyStep = 0;
   if (differentCatalog) locationNotice = 'Open the original local manifest to restore the linked view. The catalog shown here is different.';
-  if (scenario) applyJourneyStep(journeyStep);
+  if (scenario) {
+    applyJourneyStep(journeyStep);
+    if (mockup && currentMockup()?.blocks.some(item => item.ref === candidate)) { selected = candidate; relation = null; }
+  }
   if (query.has('impact')) {
     if (analysis.restoreImpact(query)) return;
     locationNotice = 'Impact details unavailable. Open the matching catalog or select another dependency.';
@@ -230,6 +290,9 @@ function currentLocation() {
 
 function viewFragment() {
   const query = new URLSearchParams();
+  if (activeDemo()) query.set('mode', mode);
+  if (sourceStory) query.set('source-story', sourceStory.id);
+  if (demoQuestion !== undefined) query.set('question', demoQuestion);
   if (model.localImport) query.set('catalog', model.catalogId);
   if (scope) query.set('scope', scope);
   if (usageRef) query.set('usage', usageRef);
@@ -248,6 +311,9 @@ function viewFragment() {
   if (relation?.id) query.set('edge', relation.id);
   if (focusedOperation && relation?.operations?.some(operation => operation.name === focusedOperation)) query.set('op', focusedOperation);
   if (scenario) { query.set('journey', scenario.id); query.set('step', journeyStep); }
+  if (scenario && present) query.set('present', '1');
+  if (scenario && technical) query.set('level', 'technical');
+  if (mockup && currentMockup()) query.set('preview', 'ui');
   analysis.writeImpact(query);
   for (const key of filterKeys) for (const value of filters[key] ?? []) query.append(`f-${key}`, value);
   return query.size ? `#${query}` : '';
@@ -259,7 +325,10 @@ function storeLocation(push) {
 
 function openScope(ref) {
   closeStep();
+  sourceStory = undefined;
+  demoQuestion = undefined;
   scenario = null;
+  mockup = false;
   locationNotice = '';
   const changed = scope !== ref || Boolean(usageRef) || mode !== 'architecture';
   rememberPosition();
@@ -275,7 +344,10 @@ function openScope(ref) {
 
 function openClient(ref, page = false) {
   closeStep();
+  sourceStory = undefined;
+  demoQuestion = undefined;
   scenario = null;
+  mockup = false;
   locationNotice = '';
   rememberPosition();
   usageRef = null;
@@ -375,9 +447,7 @@ function renderNavigator() {
     const link = button(undefined, () => openScope(ref), 'nav-button');
     link.title = ref;
     if (ref === scope) link.setAttribute('aria-current', 'true');
-    const icon = html('span', undefined, 'symbol');
-    icon.dataset.tone = nodeTone(ref);
-    link.append(icon, html('span', nameOf(ref)));
+    link.append(entityMark(nodeTone(ref)), html('span', nameOf(ref)));
     const count = nodes.get(ref).children.length;
     if (count) {
       const badge = html('span', count, 'number');
@@ -549,13 +619,27 @@ function moveJourney(index) {
   applyJourneyStep(index);
   storeLocation(true);
   render();
-  get('inspector').querySelector('.scenario-detail h3')?.focus();
+  if (present) get('presentation').querySelector('h3')?.focus();
+  else get('inspector').querySelector('.scenario-detail h3')?.focus();
+}
+
+function showPresentation(value, keepCamera = false) {
+  if (keepCamera) exploredCamera = { step: journeyStep, camera: camera && { ...camera } };
+  present = value;
+  storeLocation(true);
+  render();
+  if (present && exploredCamera?.step === journeyStep && exploredCamera.camera) {
+    camera = { ...exploredCamera.camera };
+    applyCamera();
+  }
+  if (present) get('presentation').querySelector('h3')?.focus(); else get('view-title').focus();
 }
 
 function startJourney(entry) {
   if (!scenario) { rememberPosition(); journeyReturn = viewFragment(); }
   locationNotice = '';
   scenario = entry;
+  mockup = false;
   moveJourney(0);
   if (mobile.matches) get('inspector').scrollIntoView({ block: 'start' });
 }
@@ -608,6 +692,14 @@ function renderScenario(panel) {
   next.disabled = journeyStep === scenario.steps.length - 1;
   const toolbar = html('div', undefined, 'client-controls');
   toolbar.append(previous, next, button('Restart', () => moveJourney(0)), button('Exit journey', exitJourney));
+  if (activeDemo()) toolbar.append(button('Present', () => showPresentation(true)));
+  if (currentMockup()) toolbar.append(button(mockup ? 'Show journey diagram' : 'Show UI preview', () => {
+    mockup = !mockup;
+    applyJourneyStep(journeyStep);
+    storeLocation(true);
+    render();
+    get('frontend-panel').querySelector('button')?.focus();
+  }));
   section.append(list, toolbar);
   if (step.edge.operations?.length > 1 && !step.operation) section.append(html('p', 'This step does not identify an operation.'));
   panel.append(section);
@@ -1121,15 +1213,15 @@ function drawNode(ref, position) {
   });
   group.append(shape('title', {}, `${ref}${node ? '' : ' (unresolved)'}`));
   group.append(shape('rect', { class: 'node-body', width: nodeWidth, height: nodeHeight, rx: 7 }));
-  group.append(shape('rect', { class: 'node-mark', x: 12, y: 11, width: 9, height: 9, rx: 2 }));
-  const kind = node ? (node.external && node.type !== 'external-service' ? `external · ${node.type}` : node.type ?? node.kind) : `${ref.split(':')[0]} · unresolved`;
-  group.append(shape('text', { class: 'node-kind', x: 27, y: 19 }, kind.length > 24 ? `${kind.slice(0, 23)}…` : kind));
-  const [first, second] = wrapName(name);
-  group.append(shape('text', { class: 'node-name', x: 12, y: second ? 40 : 48 }, first));
-  if (second) group.append(shape('text', { class: 'node-name', x: 12, y: 57 }, second));
+  group.append(entityMark(nodeTone(ref), { x: 11, y: 46 }));
+  const kind = node ? (node.external ? 'External' : node.type ?? node.kind) : 'Unresolved';
+  const [first, second] = wrapName(displayName(name));
+  group.append(shape('text', { class: 'node-name', x: 12, y: second ? 21 : 28 }, first));
+  if (second) group.append(shape('text', { class: 'node-name', x: 12, y: 38 }, second));
+  group.append(shape('text', { class: 'node-kind', x: 27, y: 55 }, kind.length > 23 ? `${kind.slice(0, 22)}…` : kind));
   if (node?.children.length) {
-    group.append(shape('rect', { class: 'node-count-bg', x: 151, y: 8, width: 23, height: 15, rx: 3 }));
-    group.append(shape('text', { class: 'node-count', x: 162, y: 19, 'text-anchor': 'middle' }, node.children.length));
+    group.append(shape('rect', { class: 'node-count-bg', x: 151, y: 44, width: 23, height: 15, rx: 3 }));
+    group.append(shape('text', { class: 'node-count', x: 162, y: 55, 'text-anchor': 'middle' }, node.children.length));
   }
   activate(group, () => selectNode(ref), isComponent(ref) && ref !== scope ? () => openScope(ref) : undefined);
   shapes.set(ref, group);
@@ -1157,9 +1249,9 @@ function drawEdge(edge, index, port) {
 }
 
 function renderGraph() {
-  const { members, edges, hidden, context } = analysis.overlay(filtered(scopeData()));
+  const { members, edges, hidden, context, sink } = analysis.overlay(filtered(scopeData()));
   const storage = usageRef && isResource(usageRef);
-  const sharedTarget = scenario && !usageRef ? scenario.steps[journeyStep].edge.target : undefined;
+  const sharedTarget = scenario && !usageRef ? sink ?? scenario.steps[journeyStep].edge.target : undefined;
   layout = layoutGraph(members, edges, mobile.matches, sharedTarget || usageRef ? undefined : scope, sharedTarget ?? (storage ? usageRef : undefined));
   svg.classList.toggle('is-journey', Boolean(sharedTarget));
   const ports = connectionPorts(layout, edges, mobile.matches);
@@ -1181,9 +1273,7 @@ function renderGraph() {
   legend.replaceChildren();
   for (const tone of new Set(members.map(nodeTone))) {
     const item = html('span', tone === 'api' ? 'API' : tone === 'event' ? 'AsyncAPI' : tone);
-    const dot = html('b', undefined, 'symbol');
-    dot.dataset.tone = tone;
-    item.prepend(dot);
+    item.prepend(entityMark(tone));
     legend.append(item);
   }
   if (analysis.mode === 'runtime') legend.append(html('span', 'Observed status on calls; unresolved observations are listed separately.'));
@@ -1261,7 +1351,8 @@ function updateClientSelection() {
     control.closest('li')?.classList.toggle('is-related', Boolean(selected && [control.dataset.source, control.dataset.target].includes(selected)));
   }
   for (const control of get('frontend-panel').querySelectorAll('[data-client-ref], [data-client-edge]')) {
-    control.setAttribute('aria-pressed', String(control.dataset.clientRef === selected || Boolean(relation?.id && control.dataset.clientEdge === relation.id)));
+    const ref = control.closest('.demo-mockup') ? selected ?? relation?.source : selected;
+    control.setAttribute('aria-pressed', String(control.dataset.clientRef === ref || Boolean(relation?.id && control.dataset.clientEdge === relation.id)));
   }
 }
 
@@ -1280,6 +1371,27 @@ function clientEdgeButton(edge) {
 function renderPage(panel) {
   const page = nodes.get(pageRef);
   panel.append(html('p', page.description), html('p', page.owner, 'ref'));
+  const preview = currentMockup();
+  if (preview) {
+    const controls = html('div', undefined, 'client-controls');
+    controls.append(button(mockup ? 'Show architecture list' : 'Show UI preview', () => {
+      mockup = !mockup;
+      storeLocation(true);
+      render();
+      get('frontend-panel').querySelector('.client-controls button')?.focus();
+    }), button('Show frontend diagram', () => {
+      const ref = selected ?? relation?.source ?? pageRef;
+      openClient(ref);
+      settings().diagram = true;
+      storeLocation(false);
+      render();
+    }));
+    panel.append(controls);
+    if (mockup) {
+      renderMockup(panel, preview, { selected: selected ?? relation?.source, select: selectNode, html, button });
+      return;
+    }
+  }
   const accepts = matchesFilters();
   const declared = pageBlocks(pageRef, nodes, edgesByRef);
   const blocks = declared.filter(({ node }) => accepts(node.ref));
@@ -1293,7 +1405,9 @@ function renderPage(panel) {
   for (const { node, edges } of blocks) {
     const card = html('article', undefined, 'page-block');
     card.dataset.tone = nodeTone(node.ref);
-    const title = button(node.name, () => selectNode(node.ref));
+    const title = button(displayName(node.name), () => selectNode(node.ref));
+    title.setAttribute('aria-label', node.name);
+    title.title = node.ref;
     title.dataset.clientRef = node.ref;
     const heading = html('h3');
     heading.append(title);
@@ -1408,14 +1522,40 @@ function renderFrontend(panel) {
 }
 
 function render() {
+  get('demo-home').hidden = !demo;
+  if (document.querySelector('meta[name="demo-materials"]')) {
+    const title = activeDemo() ? 'Cedar CRM' : 'Architecture Explorer';
+    document.querySelector('.app-header h1').textContent = title;
+    document.title = title;
+  }
+  get('demo-overview').hidden = !overview;
+  get('workspace').hidden = overview;
+  const presenting = Boolean(activeDemo() && scenario && present);
+  get('workspace').classList.toggle('is-presenting', presenting);
+  get('presentation').hidden = !presenting;
+  if (overview) {
+    renderOverview(get('demo-overview'), demo, { html, button, navigate: navigateDemo });
+    return;
+  }
   if (!analysis.diagram && relation?.runtimeStatus) relation = edgesById.get(relation.id) ?? null;
-  const analytical = Boolean(analysis.mode);
+  const analytical = Boolean(analysis.mode || sourceStory);
   const analysisElement = get('analysis-panel');
   analysisElement.hidden = !analytical;
   analysisElement.classList.toggle('client-diagram', analytical && analysis.diagram);
   analysisElement.replaceChildren();
-  if (analytical) analysis.render(analysisElement);
-  const client = !analytical && !usageRef && mode !== 'architecture';
+  if (sourceStory) renderSourceStory(analysisElement, sourceStory, demo, { html, button, navigate: navigateDemo });
+  else if (analytical) {
+    analysis.render(analysisElement);
+    const route = Object.fromEntries(new URLSearchParams(viewFragment().slice(1)));
+    if (activeDemo() && Object.entries(demo.tierStory.route).every(([key, value]) => route[key] === value)) {
+      const story = html('section', undefined, 'tier-story');
+      story.append(html('h3', demo.tierStory.title), html('p', demo.tierStory.text));
+      for (const item of demo.stories) story.append(button(`Source: ${item.title}`, () => navigateDemo({ 'source-story': item.id })));
+      analysisElement.prepend(story);
+    }
+  }
+  const journeyMockup = !presenting && mockup && scenario && currentMockup();
+  const client = !analytical && !usageRef && (mode !== 'architecture' || journeyMockup);
   const diagram = client && mode === 'frontend' && clientRoot && settings().diagram;
   const panel = get('frontend-panel');
   panel.hidden = !client;
@@ -1429,8 +1569,17 @@ function render() {
   renderResearch();
   renderBreadcrumbs();
   renderJourneyContext();
+  const answer = get('demo-answer');
+  answer.hidden = demoQuestion === undefined || presenting;
+  answer.textContent = demoQuestion === undefined ? '' : demo.questions[Number(demoQuestion)].answer;
+  if (presenting) presentationMove = renderPresentation(get('presentation'), {
+    scenario, step: journeyStep, groups: demo.presentation.journey === scenario.id ? demo.presentation.groups : undefined, technical,
+    move: moveJourney, toggle: value => { technical = value; storeLocation(false); render(); get('presentation').querySelector(`[aria-pressed="true"]`)?.focus(); },
+    exit: () => showPresentation(false), explore: () => showPresentation(false, true),
+  }, { html, button });
   if (client) {
-    if (mode === 'page') {
+    if (journeyMockup) renderMockup(panel, journeyMockup, { selected, active: relation?.source, select: selectNode, html, button });
+    else if (mode === 'page') {
       renderPage(panel);
       panel.scrollTop = pageScroll.get(pageRef) ?? 0;
     } else renderFrontend(panel);
@@ -1443,12 +1592,17 @@ function render() {
     if (saved && !scenario) { camera = { ...saved }; applyCamera(); }
   } else get('graph-status').textContent = '';
   renderInspector();
+  if (sourceStory) get('view-title').textContent = 'Code → Architecture';
 }
 
 function installCatalog(catalog) {
   closeStep();
   analysis.reset();
   model = catalog;
+  exploredCamera = undefined;
+  mockup = false;
+  sourceStory = undefined;
+  demoQuestion = undefined;
   searchEntries = searchIndex(catalog.nodes, catalog.edges);
   savedViews = viewStore(catalog.catalogId ?? catalog.snapshot?.snapshotId ?? catalog.versionId ?? '', {
     getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
@@ -1484,6 +1638,10 @@ function installCatalog(catalog) {
 }
 
 get('open-catalog').addEventListener('click', () => get('catalog-file').click());
+get('demo-home').addEventListener('click', () => {
+  if (activeDemo()) navigateDemo({ overview: '' });
+  else location.assign(location.pathname);
+});
 get('catalog-file').addEventListener('change', async event => {
   const input = event.currentTarget;
   const file = input.files[0];
@@ -1589,6 +1747,11 @@ svg.addEventListener('lostpointercapture', () => { drag = null; svg.classList.re
 mobile.addEventListener('change', () => { if (model) render(); });
 addEventListener('popstate', () => { if (model) { rememberPosition(); currentLocation(); } });
 addEventListener('hashchange', () => { if (model) currentLocation(); });
+addEventListener('keydown', event => {
+  if (!present || !scenario || !activeDemo() || event.defaultPrevented || event.target.closest?.('input, select, textarea, dialog, [contenteditable]')) return;
+  if (event.key === 'Escape') { event.preventDefault(); showPresentation(false); }
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); presentationMove?.(event.key === 'ArrowLeft' ? -1 : 1); }
+});
 
 try {
   const startup = document.querySelector('meta[name="default-manifest"]');
@@ -1617,15 +1780,26 @@ try {
   }
   if (initial.usageAvailable) ({ projectStorage, projectUsage } = await import('./usage.js'));
   if (!initial.catalogId && !initial.snapshot && initial.loaded) initial.versionId = await fingerprint(JSON.stringify([initial.nodes, initial.edges]));
+  const demoPath = document.querySelector('meta[name="demo-materials"]')?.content;
+  loadingDemo = Boolean(journeyPath && demoPath);
   get('open-catalog').hidden = initial.loaded === undefined;
   installCatalog(initial.loaded === undefined ? { ...initial, loaded: true } : initial);
   if (journeyPath) {
     const catalog = model;
-    readSiteFile(journeyPath, location.href, '.json').then(text => {
+    readSiteFile(journeyPath, location.href, '.json').then(async text => {
       attachJourneys(JSON.parse(text), catalog);
       if (model === catalog) model.demo = true;
+      if (demoPath) {
+        const data = JSON.parse(await readSiteFile(demoPath, location.href, '.json'));
+        if (data.catalogId === catalog.catalogId && /^https:\/\/github\.com\/[\w-]+\/[\w-]+$/.test(data.repository)) {
+          demo = data;
+        }
+      }
     }).catch(failure => {
       if (catalog === model) { journeyError = failure.message; renderScenarios(); }
+    }).finally(() => {
+      loadingDemo = false;
+      if (demo && model === catalog) currentLocation();
     });
   }
   if (model.tools) {

@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { buildCrmSource } from '../scripts/demo-crm-source.mjs';
+import { cedarDemo, validateDemo } from '../scripts/cedar-materials.mjs';
+import { demo } from '../examples/crm/demo.mjs';
+import { loadSnapshot } from '../src/snapshot.ts';
+
+test('Cedar rejects unresolved links, duplicated steps and stale source evidence', async context => {
+  const temp = await mkdtemp(join(tmpdir(), 'cedar-materials-'));
+  context.after(() => rm(temp, { recursive: true, force: true }));
+  const { site, repos } = await buildCrmSource(temp);
+  const snapshot = await loadSnapshot(join(site, 'snapshot.json'));
+  assert.equal(validateDemo(demo, snapshot), demo);
+  const subject = structuredClone(demo);
+  subject.questions[1].route.response = 'missing-field';
+  assert.throws(() => validateDemo(subject, snapshot), /unknown operation or field/);
+  const repeated = structuredClone(demo);
+  repeated.presentation.groups[0].steps = [1, 2, 2];
+  assert.throws(() => validateDemo(repeated, snapshot), /every Technical step once/);
+  const wrongPage = structuredClone(demo);
+  wrongPage.previews[0].blocks[0].ref = 'component:demo/customer-summary';
+  assert.throws(() => validateDemo(wrongPage, snapshot), /not a block/);
+  const stale = join(temp, 'stale');
+  await mkdir(join(stale, 'src'), { recursive: true });
+  await writeFile(join(stale, 'src/discount-preview.ts'), 'export function discountPreview() { return 0; }');
+  await assert.rejects(cedarDemo(snapshot, 'digest', stale), /does not match src\/discount-preview.ts/);
+  assert.equal((await cedarDemo(snapshot, 'digest', join(repos, 'workspace'))).stories.length, 2);
+});

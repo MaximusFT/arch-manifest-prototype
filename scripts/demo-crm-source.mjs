@@ -25,7 +25,7 @@ export async function buildCrmSource(output, fixtures = sourceRoot, revisionInfo
     for (const command of ['extract', 'check']) if (await runCli([command, '--root', root]) !== 0) throw new Error(`${command} failed for ${repository}`);
     inputs.push({ yaml: await readFile(join(root, 'arch.catalog.yaml'), 'utf8'), ...revision });
   }
-  await buildCrmSite(site, inputs);
+  await buildCrmSite(site, inputs, join(repos, 'workspace'), { ...revision, storyMode: fixtures === sourceRoot ? 'strict' : 'optional' });
   return { repos, site };
 }
 

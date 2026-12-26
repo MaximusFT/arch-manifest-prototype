@@ -16,27 +16,19 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    container: node:24-bookworm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: node --test tests/manifest-baseline.test.mjs tests/manifest-source-demo.test.mjs
+      - run: npm run verify
       - run: npm run demo:crm:source -- --output .demo/pages
       - name: Check the public site
-        working-directory: .demo/pages/site
-        run: |
-          for file in index.html app.js style.css combined.yaml journeys.json snapshot.json; do
-            test -s "$file"
-          done
-          test -z "$(find . \( -type l -o -name .git -o -name .env\* -o -name repositories -o -name node_modules \) -print -quit)"
+        run: node scripts/check-cedar-site.mjs .demo/pages/site
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

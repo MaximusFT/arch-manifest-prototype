@@ -41,6 +41,7 @@
     "demo": "node scripts/demo.mjs",
     "demo:crm": "node scripts/build-crm-site.mjs",
     "demo:crm:source": "node scripts/demo-crm-source.mjs",
+    "test:cedar-demo": "node --test tests/cedar-materials.test.mjs && node scripts/check-cedar-site.mjs .demo/pages/site && node scripts/check-cedar-browser.mjs .demo/pages/site",
     "rehearse:manifest": "node examples/rollout/rehearse.mjs src/cli.ts",
     "test:remediation": "node --test tests/manifest-annotations.test.mjs tests/manifest-maintenance.test.mjs tests/manifest-recovery.test.mjs tests/manifest-rollout-boundaries.test.mjs tests/manifest-source-demo.test.mjs",
     "test:pilot-fixes": "node scripts/check-pilot-fixes.mjs",

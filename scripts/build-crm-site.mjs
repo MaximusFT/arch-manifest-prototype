@@ -10,6 +10,7 @@ import { validateEvidence } from '../src/evidence.ts';
 import { edgeId, loadSnapshot } from '../src/snapshot.ts';
 import { encodeCatalogYaml, parseCatalogYaml, writeGeneratedCatalog } from '../src/yaml.ts';
 import { scenarios } from '../examples/crm/journeys.mjs';
+import { cedarDemo } from './cedar-materials.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -17,7 +18,7 @@ const text = file => readFile(file, 'utf8');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const cedarRevision = '1ccea8fdf2072cdcda882874d57611047e7c0a86';
 
-export async function buildCrmSite(output, inputs) {
+export async function buildCrmSite(output, inputs, sourceRoot, revisionInfo) {
   const example = join(project, 'examples/crm');
   const repositories = ['workspace', 'core', 'integrations'];
   const sources = inputs ? inputs.map(input => input.yaml) : await Promise.all(repositories.map(name => text(join(example, `${name}.yaml`))));
@@ -40,7 +41,7 @@ export async function buildCrmSite(output, inputs) {
     cp(join(project, 'catalog.schema.json'), join(output, 'catalog.schema.json')),
     writeGeneratedCatalog(join(output, 'combined.yaml'), await encodeCatalogYaml(entities)),
     writeFile(join(output, 'index.html'), (await text(join(project, 'viewer/index.html')))
-      .replace('  <title>Architecture Explorer</title>', '  <title>Cedar CRM | Architecture Explorer</title>\n  <meta name="default-manifest" content="combined.yaml">\n  <meta name="default-journeys" content="journeys.json">\n  <meta name="example-after" content="after.yaml">\n  <meta name="example-evidence" content="runtime.json">')
+      .replace('  <title>Architecture Explorer</title>', `  <title>Cedar CRM | Architecture Explorer</title>\n  <meta name="default-manifest" content="combined.yaml">\n  <meta name="default-journeys" content="journeys.json">${sourceRoot ? '\n  <meta name="demo-materials" content="demo.json">' : ''}\n  <meta name="example-after" content="after.yaml">\n  <meta name="example-evidence" content="runtime.json">`)
       .replace('<h1>Architecture Explorer</h1>', '<h1>Cedar CRM</h1>')),
   ]);
   const snapshotPath = join(output, 'snapshot.json');
@@ -48,7 +49,9 @@ export async function buildCrmSite(output, inputs) {
     file: `catalogs/${repository}.yaml`, repository, workingTree: inputs?.[index].workingTree ?? false, revision: inputs?.[index].revision ?? cedarRevision, sha256: digest(sources[index]),
   })) }, null, 2));
   const snapshot = await loadSnapshot(snapshotPath);
-  await writeFile(join(output, 'journeys.json'), JSON.stringify({ version: '0.1', catalogId: digest(await text(join(output, 'combined.yaml'))),
+  const catalogId = digest(await text(join(output, 'combined.yaml')));
+  await writeFile(join(output, 'demo.json'), JSON.stringify(await cedarDemo(snapshot, catalogId, sourceRoot, revisionInfo), null, 2));
+  await writeFile(join(output, 'journeys.json'), JSON.stringify({ version: '0.1', catalogId,
     scenarios: snapshot.scenarios.map(entry => ({ ...entry, steps: entry.steps.map(({ edge, ...rest }) => ({ ...rest, edgeId: edgeId(edge) })) })) }, null, 2));
   const next = structuredClone(entities).filter(entity => entity.metadata.name !== 'order-details');
   const basket = next.find(entity => entity.metadata.name === 'shopping-basket');

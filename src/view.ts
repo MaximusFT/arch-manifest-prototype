@@ -13,6 +13,7 @@ import { parseCatalogYaml } from './yaml.ts';
 const routes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+  ['/mark.svg', ['mark.svg', 'image/svg+xml']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/layout.js', ['layout.js', 'text/javascript; charset=utf-8']],
   ['/usage.js', ['usage.js', 'text/javascript; charset=utf-8']],
@@ -20,6 +21,7 @@ const routes = new Map([
   ['/research.js', ['research.js', 'text/javascript; charset=utf-8']],
   ['/impact.js', ['impact.js', 'text/javascript; charset=utf-8']],
   ['/analysis-panel.js', ['analysis-panel.js', 'text/javascript; charset=utf-8']],
+  ['/demo.js', ['demo.js', 'text/javascript; charset=utf-8']],
   ['/static-catalog.js', ['static-catalog.js', 'text/javascript; charset=utf-8']],
   ['/webmcp.js', ['webmcp.js', 'text/javascript; charset=utf-8']],
 ]);
