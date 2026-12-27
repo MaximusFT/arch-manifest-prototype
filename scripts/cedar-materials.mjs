@@ -18,6 +18,7 @@ export function validateDemo(material, catalog) {
         (!direction || ['usedFields', 'selectedFields', 'schemaFields'].some(key => operation[direction]?.[key]?.includes(route[direction]))))), `${title}: unknown operation or field`);
     }
   }
+  for (const ref of material.map.flat()) require(nodes.has(ref), `unknown map entry ${ref}`);
   const steps = material.presentation.groups.flatMap(group => group.steps);
   const count = scenario(material.presentation.journey)?.steps.length;
   require(count && steps.length === count && steps.every((step, index) => step === index + 1), 'Business groups must cover every Technical step once, in order');
@@ -25,6 +26,8 @@ export function validateDemo(material, catalog) {
     require(nodes.get(page)?.spec.type === 'page' && nodes.has(root), `${page}: unknown page or root`);
     for (const { ref } of blocks) require(nodes.get(ref)?.spec.subcomponentOf === page, `${ref}: not a block of ${page}`);
   }
+  const firstStory = (material.sourceStories ?? material.stories)?.[0];
+  require(firstStory && material.previews.some(preview => preview.blocks.some(block => block.ref === firstStory.ref)), 'tour source must match a preview block');
   return material;
 }
 
@@ -62,5 +65,5 @@ export async function cedarDemo(snapshot, catalogId, sourceRoot, revisionInfo) {
     }
   }
   return { ...material, catalogId, stories, catalogs: snapshot.inputs.map(({ file, repository }) => ({ file, repository })),
-    counts: { repositories: snapshot.inputs.length, entities: snapshot.model.byRef.size, journeys: snapshot.scenarios.length } };
+    counts: { repositories: snapshot.inputs.length, entities: snapshot.model.byRef.size, connections: snapshot.edges.size, contracts: snapshot.model.contractByRef.size, journeys: snapshot.scenarios.length } };
 }

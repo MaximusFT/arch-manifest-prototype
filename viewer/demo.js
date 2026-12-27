@@ -1,10 +1,22 @@
+// Columns describe placement only. All arrows still come from the catalog.
+export function demoColumns(columns) {
+  const positions = new Map();
+  const height = 114 + (Math.max(...columns.map(column => column.length)) - 1) * 86;
+  columns.forEach((column, i) => column.forEach((ref, j) => {
+    const y = column.length === 1 ? (height - 70) / 2 : 22 + (height - 114) * j / (column.length - 1);
+    const reserveControls = columns.length === 3 && i === 0;
+    positions.set(ref, { x: 25 + i * 344, y: reserveControls ? 22 + j * 116 : y });
+  }));
+  return { positions, width: 232 + (columns.length - 1) * 344, height };
+}
+
 export function renderOverview(panel, demo, { html, button, navigate }) {
   const heading = html('header', undefined, 'demo-intro');
   const title = html('h2', demo.name);
   title.tabIndex = -1;
   heading.append(html('p', 'Architecture Explorer / Synthetic model', 'demo-kicker'), title, html('p', demo.description));
   const controls = html('div', undefined, 'demo-actions');
-  controls.append(button('Start guided tour', () => navigate({ ...demo.questions[0].route, present: 1 }), 'demo-primary'));
+  controls.append(button('Start guided tour', () => navigate({ ...demo.questions[0].route, present: 1, tour: 1 }), 'demo-primary'));
   const repository = html('a', 'Repository', 'text-button');
   repository.href = demo.repository;
   controls.append(repository);
@@ -28,7 +40,7 @@ export function renderOverview(panel, demo, { html, button, navigate }) {
   panel.replaceChildren(heading, counts, questions, shortcuts);
 }
 
-export function renderPresentation(panel, { scenario, step, groups, technical, move, toggle, exit, explore }, { html, button }) {
+export function renderPresentation(panel, { scenario, step, groups, technical, move, toggle, exit, explore, continueTour }, { html, button }) {
   const groupIndex = groups?.findIndex(group => group.steps.includes(step + 1)) ?? -1;
   const group = groups?.[groupIndex];
   const business = Boolean(group && !technical);
@@ -52,9 +64,11 @@ export function renderPresentation(panel, { scenario, step, groups, technical, m
   choose.value = index;
   choose.addEventListener('change', () => go(Number(choose.value)));
   const previous = button('Previous', () => go(index - 1));
-  const next = button('Next', () => go(index + 1));
+  const finish = index === total - 1 && continueTour;
+  const next = button(finish ? 'Next: order screen' : 'Next', finish || (() => go(index + 1)));
   previous.disabled = index === 0;
-  next.disabled = index === total - 1;
+  next.disabled = index === total - 1 && !finish;
+  if (finish) next.className = 'tour-next';
   controls.append(previous, choose, next);
   if (groups) for (const [label, value] of [['Business', false], ['Technical', true]]) {
     const control = button(label, () => toggle(value));
@@ -64,6 +78,7 @@ export function renderPresentation(panel, { scenario, step, groups, technical, m
   controls.append(button('Explore this step', explore), button('Exit presentation', exit));
   panel.replaceChildren(copy, controls);
   return direction => {
+    if (finish && direction > 0) return finish();
     if (index + direction >= 0 && index + direction < total) go(index + direction);
   };
 }
@@ -77,21 +92,23 @@ export function renderMockup(panel, preview, { selected, active, select, html, b
     const control = button(block.title, () => select(block.ref), 'demo-block');
     control.dataset.clientRef = block.ref;
     control.setAttribute('aria-pressed', String((selected ?? active) === block.ref));
+    if (block.search) control.append(html('span', block.search, 'mock-search'));
     for (const [label, value] of block.rows) {
       const row = html('span');
       row.append(html('span', label), html('strong', value));
       control.append(row);
     }
+    if (block.action) control.append(html('span', block.action, 'mock-action'));
     grid.append(control);
   }
   sheet.append(heading, grid);
   panel.append(sheet);
 }
 
-export function renderSourceStory(panel, story, demo, { html, button, navigate }) {
+export function renderSourceStory(panel, story, demo, { html, button, navigate, impactContext }) {
   panel.append(html('p', 'Source evidence / Synthetic repository', 'demo-kicker'), html('h3', story.title), html('p', story.note));
   const controls = html('div', undefined, 'client-controls');
-  controls.append(button('Back to field impact', () => navigate({ impact: story.target, operation: story.operation, [story.direction]: story.field })),
+  controls.append(button('Back to field impact', () => navigate({ ...impactContext, impact: story.target, operation: story.operation, [story.direction]: story.field })),
     button('Open declared relation', () => navigate({ scope: story.ref, edge: story.edge, op: story.operation })));
   if (story.href && /^https:\/\/github\.com\/[\w-]+\/[\w-]+\/blob\/[a-f0-9]{40}\/examples\/crm-source\/workspace\/src\/[\w-]+\.ts#L\d+$/.test(story.href)) {
     const source = html('a', `${story.file}:${story.line}`, 'text-button');
@@ -114,5 +131,5 @@ export function renderSourceStory(panel, story, demo, { html, button, navigate }
     link.href = `./${file}`;
     catalogs.append(link);
   }
-  panel.append(catalogs);
+  panel.insertBefore(catalogs, flow);
 }

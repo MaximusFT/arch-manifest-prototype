@@ -315,6 +315,8 @@ h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
 .source-flow pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; margin: 0; background: #f0f5f4; border: 1px solid var(--line); }
 @media (max-width: 590px) {
   .demo-overview { padding: 14px 12px; }
+  .demo-counts { gap: 5px 16px; }
+  .demo-counts dd { font-size: 17px; }
   .demo-intro { padding: 14px; }
   .demo-intro h2 { font-size: 32px; }
   .demo-questions { grid-template-columns: minmax(0, 1fr); }
@@ -322,4 +324,34 @@ h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
   .app-header:has(#demo-home:not([hidden])) .local-status { display: none; }
   .present-copy h3 { font-size: 19px; }
   .demo-mockup-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.tour-next, .demo-block .mock-action {
+  border-radius: 5px; background: var(--teal); color: white; font-weight: 650;
+  padding: 7px 12px; border: 0; justify-content: center;
+}
+.tier-story .tour-next { margin-left: 8px; }
+.demo-block .mock-search { color: var(--muted); border: 1px solid var(--line); background: white; border-radius: 4px; padding: 6px 9px; }
+.demo-block:has(.mock-action) strong { font-size: 18px; }
+.demo-block:has(.mock-search) > span:not(.mock-search)::before { content: '+'; color: var(--teal); }
+.demo-block:has(.mock-search) > span strong { margin-left: auto; }
+.demo-mockup-grid { gap: 8px; padding: 8px; }
+.demo-block { border-radius: 6px; }
+.demo-block:hover { border-color: var(--teal); }
+.source-view :is(.navigator, .inspector, .breadcrumbs, #view-type) { display: none; }
+.workspace.source-view { grid-template-columns: minmax(0, 1fr); }
+.source-view .source-flow { grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr)); }
+.source-view .source-flow pre { font-size: 13px; line-height: 1.5; }
+.source-view .demo-actions { margin-block: 8px; }
+.breadcrumbs:empty { display: none; }
+@media (min-width: 781px) {
+  .workspace.demo-map:not(.map-selection) { grid-template-columns: 200px minmax(0, 1fr); }
+  .demo-map:not(.map-selection) .inspector { display: none; }
+  .demo-map .node-name { font-size: 16px; }
+  .demo-map :is(.node-kind, .edge-label) { font-size: 12px; }
+  .demo-map .view-header { padding-block: 8px; }
+  .demo-map .breadcrumbs { display: none; }
+}
+@media (max-width: 780px) {
+  .source-view .viewport { height: 68dvh; }
+  .tier-story .tour-next { margin: 6px 0; }
 }

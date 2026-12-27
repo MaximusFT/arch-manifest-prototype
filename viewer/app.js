@@ -3,7 +3,7 @@ import { registerTools } from './webmcp.js';
 import { frontendRoot, frontendRoots, frontendTree, layerOf, pageBlocks, projectFrontend } from './frontend.js';
 import { distanceFrom, fingerprint, readLocal, readSiteFile, searchCatalog, searchIndex, validateJourneys, viewStore } from './research.js';
 import { analysisPanel } from './analysis-panel.js';
-import { renderOverview, renderPresentation, renderMockup, renderSourceStory } from './demo.js';
+import { demoColumns, renderOverview, renderPresentation, renderMockup, renderSourceStory } from './demo.js';
 
 const get = id => document.getElementById(id);
 const svg = get('graph');
@@ -57,6 +57,14 @@ let exploredCamera;
 let mockup = false;
 let sourceStory;
 let demoQuestion;
+let tour = false;
+let impactContext = {};
+const businessView = () => present && !technical && activeDemo() && scenario?.id === demo.presentation.journey;
+function tourPreview() {
+  const block = demo.stories[0].ref;
+  const { root, page } = demo.previews.find(item => item.blocks.some(entry => entry.ref === block));
+  navigateDemo({ mode: 'page', root, page, node: block, preview: 'ui', tour: 1 });
+}
 let loadingDemo = false;
 const currentMockup = () => activeDemo() && demo.previews.find(item => item.page === (scenario?.scope ?? pageRef));
 const activeDemo = () => demo && !model?.localImport && model?.catalogId === demo.catalogId && !new URLSearchParams(location.search).has('manifest');
@@ -64,7 +72,9 @@ const demoHome = () => activeDemo() && (!location.hash || new URLSearchParams(lo
 function navigateDemo(route) {
   history.pushState(null, '', `${location.pathname}${location.search}#${new URLSearchParams(route)}`);
   currentLocation();
-  (overview ? get('demo-overview').querySelector('h2') : get('view-title'))?.focus();
+  if (overview) get('demo-overview').querySelector('h2')?.focus();
+  else if (present) get('presentation').querySelector('h3')?.focus();
+  else get('view-title').focus();
 }
 const filterKeys = ['system', 'owner', 'area', 'entity', 'edgeType', 'infra', 'direction', 'depth'];
 const analysis = analysisPanel({ html, button, detail, model: () => model, refresh() {
@@ -81,6 +91,7 @@ function openAnalysisDeclaration(ref, edge) {
 }
 
 function openAnalysis(next, subject) {
+  tour = false;
   sourceStory = undefined;
   demoQuestion = undefined;
   rememberPosition();
@@ -217,9 +228,12 @@ function scopeData() {
   if (usageRef && isResource(usageRef)) return projectStorage(usageRef, edgesByRef);
   if (usageRef) return projectUsage(usageRef, edgesByRef);
   if (scenario) {
-    const authored = activeDemo() && demo.presentation.journey === scenario.id ? demo.presentation.groups.at(-1) : undefined;
-    if (authored?.steps.includes(journeyStep + 1)) {
-      const ids = [authored.steps[0] - 2, ...authored.steps.map(step => step - 1)];
+    const groups = activeDemo() && demo.presentation.journey === scenario.id ? demo.presentation.groups : undefined;
+    const group = groups?.find(item => item.steps.includes(journeyStep + 1));
+    if (group && (businessView() || group === groups.at(-1))) {
+      const ids = group.steps.map(step => step - 1);
+      // Keep the publisher beside both independent subscribers.
+      if (group === groups.at(-1)) ids.unshift(ids[0] - 1);
       const edges = ids.map(index => scenario.steps[index].edge).map(edge => edgesById.get(edge.id));
       return { edges, sink: edges.find(edge => edge.type === 'publishes')?.target, members: [...new Set(edges.flatMap(edge => [edge.source, edge.target]))] };
     }
@@ -240,6 +254,8 @@ function currentLocation() {
   const differentCatalog = query.has('catalog') && query.get('catalog') !== model.catalogId;
   if (differentCatalog) query = new URLSearchParams();
   sourceStory = activeDemo() && demo.stories.find(item => item.id === query.get('source-story'));
+  tour = Boolean(activeDemo() && query.get('tour') === '1' && demo.stories.length);
+  impactContext = sourceStory ? Object.fromEntries([...query].filter(([key]) => ['levels', 'question', 'tour'].includes(key))) : {};
   const question = query.get('question');
   demoQuestion = activeDemo() && question !== null && demo.questions[Number(question)]?.answer ? question : undefined;
   const requested = query.get('scope');
@@ -291,7 +307,11 @@ function currentLocation() {
 function viewFragment() {
   const query = new URLSearchParams();
   if (activeDemo()) query.set('mode', mode);
-  if (sourceStory) query.set('source-story', sourceStory.id);
+  if (tour && activeDemo() && (scenario || mockup || analysis.mode === 'impact' || sourceStory)) query.set('tour', '1');
+  if (sourceStory) {
+    query.set('source-story', sourceStory.id);
+    if (impactContext.levels) query.set('levels', impactContext.levels);
+  }
   if (demoQuestion !== undefined) query.set('question', demoQuestion);
   if (model.localImport) query.set('catalog', model.catalogId);
   if (scope) query.set('scope', scope);
@@ -324,6 +344,7 @@ function storeLocation(push) {
 }
 
 function openScope(ref) {
+  tour = false;
   closeStep();
   sourceStory = undefined;
   demoQuestion = undefined;
@@ -343,6 +364,7 @@ function openScope(ref) {
 }
 
 function openClient(ref, page = false) {
+  tour = false;
   closeStep();
   sourceStory = undefined;
   demoQuestion = undefined;
@@ -625,6 +647,7 @@ function moveJourney(index) {
 
 function showPresentation(value, keepCamera = false) {
   if (keepCamera) exploredCamera = { step: journeyStep, camera: camera && { ...camera } };
+  if (!value && !keepCamera) tour = false;
   present = value;
   storeLocation(true);
   render();
@@ -763,7 +786,7 @@ function renderBreadcrumbs() {
   get('runtime-mode').setAttribute('aria-pressed', String(analysis.mode === 'runtime'));
   if (analysis.mode) {
     const label = { impact: 'Impact', changes: 'Changes', runtime: 'Runtime' }[analysis.mode];
-    breadcrumbs.replaceChildren(button('Back to previous view', analysis.close));
+    breadcrumbs.replaceChildren();
     get('view-title').textContent = label;
     get('view-type').textContent = analysis.mode === 'runtime' ? 'EVIDENCE' : 'ANALYSIS';
     get('close-usage').hidden = true;
@@ -1230,11 +1253,22 @@ function drawNode(ref, position) {
 
 function drawEdge(edge, index, port) {
   const geometry = routeEdge(layout, edge, mobile.matches, index, port.start, port.end);
+  const from = layout.positions.get(edge.source);
+  const to = layout.positions.get(edge.target);
+  // Same-column calls share the empty lane on the left, away from API labels.
+  if (layout.leftLane && from.x === to.x && from !== to) {
+    const x = from.x;
+    const start = from.y + nodeHeight / 2;
+    const end = to.y + nodeHeight / 2;
+    geometry.path = `M${x},${start} C${x - 102},${start} ${x - 102},${end} ${x - 5},${end}`;
+    geometry.x = x - 77;
+    geometry.y = (start + end) / 2;
+  }
   const missing = isMissing(edge.source) || isMissing(edge.target);
   const tone = edgeTone(edge);
   const title = edge.runtimeStatus ?? (edge.type.startsWith('via ') ? `via ${edge.type.split('/').at(-1)}` : edge.type);
   const display = mobile.matches && edge.type.startsWith('via ') ? 'API' : title.length > 24 ? `${title.slice(0, 23)}…` : title;
-  const width = display.length * 5.6 + 13;
+  const width = display.length * (layout.leftLane ? 6.8 : 5.6) + 13;
   const group = shape('g', { class: `graph-edge${missing ? ' is-unresolved' : ''}`, role: 'button', tabindex: 0,
     'aria-label': `${nameOf(edge.source)} ${title} ${nameOf(edge.target)}`, 'data-tone': tone });
   if (edge.runtimeStatus) group.dataset.runtimeStatus = edge.runtimeStatus;
@@ -1253,6 +1287,17 @@ function renderGraph() {
   const storage = usageRef && isResource(usageRef);
   const sharedTarget = scenario && !usageRef ? sink ?? scenario.steps[journeyStep].edge.target : undefined;
   layout = layoutGraph(members, edges, mobile.matches, sharedTarget || usageRef ? undefined : scope, sharedTarget ?? (storage ? usageRef : undefined));
+  const map = get('workspace').classList.contains('demo-map') && !mobile.matches;
+  if (map && demo.map?.flat().length === members.length && demo.map.flat().every(ref => members.includes(ref))) {
+    layout = demoColumns(demo.map);
+    layout.leftLane = true;
+  } else if (businessView() && !mobile.matches && !usageRef && !analysis.mode && edges.length) {
+    const sources = [...new Set(edges.map(edge => edge.source))];
+    const targets = [...new Set(edges.map(edge => edge.target))];
+    if (sources.every(ref => !targets.includes(ref)) && sources.length + targets.length === members.length) {
+      layout = demoColumns([sources, targets]);
+    }
+  }
   svg.classList.toggle('is-journey', Boolean(sharedTarget));
   const ports = connectionPorts(layout, edges, mobile.matches);
   shapes.clear();
@@ -1296,12 +1341,14 @@ function renderGraph() {
 }
 
 function updateSelection(clear = false) {
+  get('workspace').classList.toggle('map-selection', Boolean(selected || relation));
+  const showGroup = businessView() && !selected && !usageRef && !analysis.mode;
   const nearby = new Set();
   const active = new Set();
   for (const edge of shapes.keys()) {
     if (typeof edge === 'string') continue;
     if (edge === relation || (relation?.id && edge.id === relation.id)) active.add(edge);
-    if (!clear && (active.has(edge) || edge.source === selected || edge.target === selected)) {
+    if (!clear && (showGroup || active.has(edge) || edge.source === selected || edge.target === selected)) {
       nearby.add(edge);
       nearby.add(edge.source);
       nearby.add(edge.target);
@@ -1524,7 +1571,7 @@ function renderFrontend(panel) {
 function render() {
   get('demo-home').hidden = !demo;
   if (document.querySelector('meta[name="demo-materials"]')) {
-    const title = activeDemo() ? 'Cedar CRM' : 'Architecture Explorer';
+    const title = activeDemo() ? demo.name : 'Architecture Explorer';
     document.querySelector('.app-header h1').textContent = title;
     document.title = title;
   }
@@ -1532,6 +1579,8 @@ function render() {
   get('workspace').hidden = overview;
   const presenting = Boolean(activeDemo() && scenario && present);
   get('workspace').classList.toggle('is-presenting', presenting);
+  get('workspace').classList.toggle('source-view', Boolean(sourceStory));
+  get('workspace').classList.toggle('demo-map', Boolean(activeDemo() && mode === 'architecture' && !scenario && !scope && !usageRef && !sourceStory && !analysis.mode));
   get('presentation').hidden = !presenting;
   if (overview) {
     renderOverview(get('demo-overview'), demo, { html, button, navigate: navigateDemo });
@@ -1543,14 +1592,19 @@ function render() {
   analysisElement.hidden = !analytical;
   analysisElement.classList.toggle('client-diagram', analytical && analysis.diagram);
   analysisElement.replaceChildren();
-  if (sourceStory) renderSourceStory(analysisElement, sourceStory, demo, { html, button, navigate: navigateDemo });
+  if (sourceStory) renderSourceStory(analysisElement, sourceStory, demo, { html, button, navigate: navigateDemo, impactContext });
   else if (analytical) {
     analysis.render(analysisElement);
     const route = Object.fromEntries(new URLSearchParams(viewFragment().slice(1)));
     if (activeDemo() && Object.entries(demo.tierStory.route).every(([key, value]) => route[key] === value)) {
       const story = html('section', undefined, 'tier-story');
       story.append(html('h3', demo.tierStory.title), html('p', demo.tierStory.text));
-      for (const item of demo.stories) story.append(button(`Source: ${item.title}`, () => navigateDemo({ 'source-story': item.id })));
+      const openSource = item => navigateDemo({
+        'source-story': item.id, levels: route.levels,
+        ...(tour && { tour: 1 }), ...(demoQuestion !== undefined && { question: demoQuestion }),
+      });
+      for (const item of demo.stories) story.append(button(`Source: ${item.title}`, () => openSource(item)));
+      if (tour) story.append(button('Next: trace the code', () => openSource(demo.stories[0]), 'tour-next'));
       analysisElement.prepend(story);
     }
   }
@@ -1570,10 +1624,11 @@ function render() {
   renderBreadcrumbs();
   renderJourneyContext();
   const answer = get('demo-answer');
-  answer.hidden = demoQuestion === undefined || presenting;
+  answer.hidden = demoQuestion === undefined || presenting || Boolean(sourceStory);
   answer.textContent = demoQuestion === undefined ? '' : demo.questions[Number(demoQuestion)].answer;
   if (presenting) presentationMove = renderPresentation(get('presentation'), {
     scenario, step: journeyStep, groups: demo.presentation.journey === scenario.id ? demo.presentation.groups : undefined, technical,
+    continueTour: tour && scenario.id === demo.presentation.journey ? tourPreview : undefined,
     move: moveJourney, toggle: value => { technical = value; storeLocation(false); render(); get('presentation').querySelector(`[aria-pressed="true"]`)?.focus(); },
     exit: () => showPresentation(false), explore: () => showPresentation(false, true),
   }, { html, button });
@@ -1592,13 +1647,30 @@ function render() {
     if (saved && !scenario) { camera = { ...saved }; applyCamera(); }
   } else get('graph-status').textContent = '';
   renderInspector();
-  if (sourceStory) get('view-title').textContent = 'Code → Architecture';
+  if (sourceStory) {
+    get('view-title').textContent = 'Code → Architecture';
+    if (tour) {
+      const end = html('div', undefined, 'client-controls');
+      end.append(html('strong', 'Follow the code through its annotation to the generated YAML.'),
+        button('Open your manifest', () => get('open-catalog').click()),
+        button('Finish tour', () => navigateDemo({ overview: '' }), 'tour-next'));
+      analysisElement.prepend(end);
+    }
+  }
+  if (tour && client && mockup && currentMockup() && !scenario) {
+    const bar = html('div', undefined, 'client-controls');
+    bar.append(html('strong', 'Select a block to inspect its dependencies.'),
+      button('Next: field impact', () => navigateDemo({ ...demo.tierStory.route, tour: 1 }), 'tour-next'));
+    panel.prepend(bar);
+  }
 }
 
 function installCatalog(catalog) {
   closeStep();
   analysis.reset();
   model = catalog;
+  tour = false;
+  impactContext = {};
   exploredCamera = undefined;
   mockup = false;
   sourceStory = undefined;

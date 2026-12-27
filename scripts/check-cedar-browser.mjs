@@ -41,6 +41,35 @@ try {
       await page.goto(url);
       await overview.getByRole('heading', { name: 'Cedar CRM' }).waitFor();
       await screenshot('overview');
+      assert.deepEqual(await overview.locator('dd').allTextContents(), ['3', '52', '88', '8', '3']);
+      const click = name => page.getByRole('button', { name, exact: true }).click();
+      await click('Start guided tour');
+      const frames = [
+        ['Select products', 'product-selector calls catalog-api', 'product-selector writes basket-store', 'shopping-basket reads basket-store'],
+        ['Calculate discount', 'discount-preview reads selected-customer', 'discount-preview calls customer-api', 'discount-preview calls pricing-api'],
+        ['Submit order', 'order-confirmation reads basket-store', 'order-confirmation calls order-api', 'order-service provides order-api', 'order-service depends-on place-order'],
+        ['Process purchase', 'place-order calls customer-api', 'place-order calls catalog-api', 'place-order writes order-db', 'place-order publishes purchase-events'],
+        ['Notify and analyze', 'place-order publishes purchase-events', 'purchase-analytics subscribes purchase-events', 'order-notifier subscribes purchase-events', 'order-notifier calls sms-api'],
+      ];
+      for (const [index, [title, ...expected]] of frames.entries()) {
+        await present.getByRole('heading', { name: title }).waitFor();
+        const actual = await page.locator('#graph .graph-edge').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')));
+        assert.deepEqual(actual, expected, title);
+        await screenshot('business-' + index);
+        await click(index === frames.length - 1 ? 'Next: order screen' : 'Next');
+      }
+      await page.locator('.demo-mockup [aria-pressed=true]').filter({ hasText: 'Discount preview' }).waitFor();
+      await click('Next: field impact');
+      await analysis.getByLabel('Impact depth').selectOption('3');
+      await click('Next: trace the code');
+      await page.reload();
+      await analysis.getByRole('heading', { name: 'YAML' }).waitFor();
+      await click('Back to field impact');
+      assert.equal(await analysis.getByLabel('Impact depth').inputValue(), '3');
+      assert.equal(await page.getByRole('button', { name: 'Back to previous view' }).count(), 1);
+      await click('Next: trace the code');
+      await click('Finish tour');
+      await overview.waitFor();
       for (const [label, expected] of [[/How does order/, /Step 1 of 17/], [/What depends/, /order-confirmation/], [/Where does/, /UpsertAccount/]]) {
         await overview.getByRole('button', { name: label }).click();
         await page.locator('#workspace').getByText(expected).first().waitFor({ state: 'attached' });
@@ -51,6 +80,18 @@ try {
       await edge.waitFor();
       assert.ok(await page.locator('#canvas-controls').evaluate(element => element.getBoundingClientRect().bottom <= innerHeight));
       await screenshot('architecture');
+      if (width >= 1280) {
+        const metrics = await page.locator('#graph').evaluate(svg => {
+          const minFont = selector => Math.min(...Array.from(svg.querySelectorAll(selector), el =>
+            parseFloat(getComputedStyle(el).fontSize) * el.getScreenCTM().a));
+          const boxes = Array.from(svg.querySelectorAll('.edge-pill, .node-body'), el => el.getBoundingClientRect());
+          boxes.push(document.querySelector('#canvas-controls').getBoundingClientRect());
+          const overlap = boxes.some((a, i) => boxes.slice(i + 1).some(b =>
+            a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+          return { names: minFont('.node-name'), links: minFont('.edge-label'), overlap };
+        });
+        assert.ok(metrics.names >= 14 && metrics.links >= 11 && !metrics.overlap, JSON.stringify(metrics));
+      }
       await edge.press('Enter');
       assert.equal(await page.locator('#graph .graph-edge[aria-pressed=true]').count(), 1);
       await screenshot('inspector');

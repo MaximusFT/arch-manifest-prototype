@@ -1,5 +1,14 @@
 # Cedar CRM: independent review handoff
 
+## Follow-up to the review of 2ff4410
+
+- C1 and C2. The five Business frames now include the relations for each group. The final group also retains the publisher. Start guided tour continues from the order to Discount Preview, field Impact, source evidence, YAML and a local manifest action. The 17 Technical steps retain their individual selections.
+- C3 and C4. The initial desktop map uses the demo's column order and opens the Inspector on selection. At 1280×720 in Edge the unselected map rendered names at 18.8 CSS pixels and edge captions at 14.1. The browser test checks minimum sizes and detects overlapping cards, labels and zoom controls at 1280 and 1440. It also checks the actual endpoints and relation types in every Business frame. The Pages workflow now installs Chromium and runs this suite before upload.
+- C5 through C8. The order illustration includes product search, line items and a confirmation action. Overview counts come from the snapshot. Source shows code, annotation and YAML side by side where space permits. Back to field impact restores the chosen depth and question. A browser test goes through depth 3, source reload and return.
+- Local checks on Windows with Node 24 included offline npm ci in a separate checkout with the patch applied, all three demo builds, test:package, test:cedar-demo at four viewport sizes and check-explorer-browser against Node and static /site/. GitHub-hosted CI, public deployment and a spoken rehearsal remain unconfirmed.
+
+## Original delivery
+
 Implementation tested: `eacd0716eac117782e620a73126a60af9fb7bbbc`. Baseline: `9212434` (task branch from `907ea4c`). The follow-up commit is documentation only. This is a synthetic demonstration candidate, not a deployed site or a record of independent human review.
 
 ## Acceptance evidence

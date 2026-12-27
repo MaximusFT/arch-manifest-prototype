@@ -14,6 +14,9 @@ test('Cedar rejects unresolved links, duplicated steps and stale source evidence
   const { site, repos } = await buildCrmSource(temp);
   const snapshot = await loadSnapshot(join(site, 'snapshot.json'));
   assert.equal(validateDemo(demo, snapshot), demo);
+  const disconnected = structuredClone(demo);
+  disconnected.sourceStories[0].ref = 'component:demo/order-service';
+  assert.throws(() => validateDemo(disconnected, snapshot), /tour source/);
   const subject = structuredClone(demo);
   subject.questions[1].route.response = 'missing-field';
   assert.throws(() => validateDemo(subject, snapshot), /unknown operation or field/);
