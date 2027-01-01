@@ -1,5 +1,7 @@
 # Architecture Catalog Toolkit
 
+See the [proposed architecture verification pilot](docs/manifest/autonomous-engineering.md) for planned work on policies and agent context.
+
 Describe important modules and their relationships next to your code. Generate a versioned, Backstage-compatible YAML catalog, review architecture changes, and combine several repositories into one declared model.
 
 The toolkit is for business boundaries: applications, services, microfrontends, pages, modules, APIs and shared resources. It is not a dependency graph of every function or UI component, and it does not infer how your application behaves at runtime.
